@@ -163,4 +163,5 @@ test("Export: file names are safe on any file system", async t => {
 	assert.equal(names[5], `${"x".repeat(120)}.html`);
 	assert.equal(names[6], `${"é".repeat(100)}.html`, "Within 200 bytes, whole characters.");
 	assert.deepEqual(names.slice(7), ["_CON.html", "_lpt1.notes.html", "draft.html"]);
+	assert.equal(await page.evaluate(() => window.PiMarkdownPreviewExport.fileName("Paper.TEX", "pdf")), "Paper.pdf");
 });

@@ -1094,6 +1094,13 @@ function piTurnDetails(ctx: ExtensionContext, response: AssistantResponseSnapsho
 // The key a live turn's recorded end uses (pi:<entry id>), so a finished turn links to its response.
 const piResponseKey = (response: AssistantResponseSnapshot | undefined) => response?.entryId ? `pi:${response.entryId}` : undefined;
 
+/** The watch page's Export PDF for one revision: its source, typeset as /preview --pdf does, when asked. */
+const browserWatchPdf = (markdown: string, resourcePath: string, isLatex = false) => async (signal: AbortSignal) => {
+	const warnings: string[] = [];
+	const path = await renderPreviewPdfToFile(markdown, undefined, resourcePath, isLatex, (message) => warnings.push(message), signal);
+	return { path, warnings };
+};
+
 const PI_LIVE_LEASE_MS = 30_000;
 const PI_LIVE_ENTRY_LIMIT = 10_000;
 /**
@@ -2850,10 +2857,26 @@ async function compileLatexToPdf(
 	signal?: AbortSignal,
 ): Promise<void> {
 	const engine = process.env.PANDOC_PDF_ENGINE?.trim() || "xelatex";
-	const tmpDir = join(CACHE_DIR, `_latex_${Date.now()}`);
 	throwIfPreviewCancelled(signal);
-	await mkdir(tmpDir, { recursive: true });
+	await mkdir(CACHE_DIR, { recursive: true });
+	// A working folder of its own, removed afterwards: the watch page can export again and again.
+	const tmpDir = await mkdtemp(join(CACHE_DIR, "_latex_"));
+	try {
+		await compileLatexInFolder(engine, tmpDir, latexSource, outputPath, resourcePath, signal);
+	} finally {
+		// Symlinks to the resource folder's entries are removed, not followed.
+		await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+	}
+}
 
+async function compileLatexInFolder(
+	engine: string,
+	tmpDir: string,
+	latexSource: string,
+	outputPath: string,
+	resourcePath?: string,
+	signal?: AbortSignal,
+): Promise<void> {
 	const texPath = join(tmpDir, "input.tex");
 	await writeFile(texPath, latexSource, { encoding: "utf-8", signal });
 
@@ -5440,6 +5463,7 @@ export default function (pi: ExtensionAPI) {
 				appendToHistory: response.responseKey !== activeWatch.source.lastResponseKey,
 				turnDetails: piTurnDetails(ctx, response, activeWatch.source.turnDetails === true),
 				responseKey: piResponseKey(response),
+				pdf: browserWatchPdf(response.markdown, activeWatch.resourcePath),
 			});
 			activeWatch.lastRenderKey = renderKey;
 			activeWatch.source.lastResponseKey = response.responseKey;
@@ -5549,6 +5573,7 @@ export default function (pi: ExtensionAPI) {
 			if (!isBrowserWatchActive(activeWatch) || activeWatch.renderGeneration !== renderGeneration || activeWatch.source.kind !== "file") return false;
 			activeWatch.server.updateDocument(rendered.html, {
 				appendToHistory: snapshot.contentHash !== activeWatch.source.lastContentHash,
+				pdf: snapshot.htmlPage ? undefined : browserWatchPdf(snapshot.markdown, activeWatch.resourcePath, snapshot.isLatex),
 			});
 			activeWatch.lastRenderKey = renderKey;
 			activeWatch.source.lastContentHash = snapshot.contentHash;
@@ -5716,10 +5741,12 @@ export default function (pi: ExtensionAPI) {
 			if (!ownsBrowserWatchOperation(operation) || provisionalBrowserWatches.get(id) !== provisional) return;
 
 			const first = seeded[0];
+			const initialResponse = first?.snapshot ?? response;
 			const server = await createBrowserWatchServer(first?.html ?? html, resourcePath, {
 				initialDocumentIsHistory: !!response,
 				initialTurnDetails: piTurnDetails(ctx, first?.snapshot ?? response, provisional.turnDetails === true),
 				initialResponseKey: piResponseKey(first?.snapshot ?? response),
+				initialPdf: initialResponse ? browserWatchPdf(initialResponse.markdown, resourcePath) : undefined,
 				...(provisional.live ? { live: piLiveSource(ctx) } : {}),
 				...(provisional.repl ? { repl: createReplLiveSource() } : {}),
 				sourceLabel: provisional.sourceLabel,
@@ -5731,7 +5758,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (first && response) {
 				for (const document of [...seeded.slice(1), { snapshot: response, html }]) {
-					server.updateDocument(document.html, { appendToHistory: true, turnDetails: piTurnDetails(ctx, document.snapshot, provisional.turnDetails === true), responseKey: piResponseKey(document.snapshot) });
+					server.updateDocument(document.html, { appendToHistory: true, turnDetails: piTurnDetails(ctx, document.snapshot, provisional.turnDetails === true), responseKey: piResponseKey(document.snapshot), pdf: browserWatchPdf(document.snapshot.markdown, resourcePath) });
 				}
 			}
 			provisional.server = server;
@@ -5866,6 +5893,7 @@ export default function (pi: ExtensionAPI) {
 				sourceLabel: provisional.sourceLabel,
 				preserveReadingPosition: true,
 				htmlFile: snapshot.htmlPage ? filePath : undefined,
+				initialPdf: snapshot.htmlPage ? undefined : browserWatchPdf(snapshot.markdown, resourcePath, snapshot.isLatex),
 				renderLocalDocument: (path, signal) => renderBrowserWatchLinkedDocument(path, getPreviewStyle(ctx.ui.theme), newWatch?.fontSizePx ?? provisional.requestedFontSizePx, signal),
 			});
 			if (!ownsBrowserWatchOperation(operation) || provisionalBrowserWatches.get(id) !== provisional) {

@@ -31,6 +31,7 @@ const NATIVE_ACTION_PREFIX = "/__pi_markdown_preview_native_action__/";
 const TURN_PREFIX = "/__pi_markdown_preview_turn__/";
 const LIVE_PREFIX = "/__pi_markdown_preview_live__/";
 const REPL_PREFIX = "/__pi_markdown_preview_repl__/";
+const PDF_PREFIX = "/__pi_markdown_preview_pdf__/";
 const BASE_TAG_PATTERN = /<base\s+href=(?:"[^"]*"|'[^']*')\s*\/?>/i;
 const READING_POSITION_SOURCE = readFileSync(new URL("../client/watch-reading-position.js", import.meta.url), "utf8").replace(/<\/script/gi, "<\\/script");
 const WORKING_STATE_SOURCE = readFileSync(new URL("../client/working-view-state.js", import.meta.url), "utf8").replace(/<\/script/gi, "<\\/script");
@@ -315,7 +316,7 @@ function getHtmlSecurityHeaders(scriptNonce, frameOrigin) {
  * preview document.
  *
  * @param {string} html
- * @param {{ revision: number, revisions: number[], isWaiting?: boolean, sourceLabel?: string, titleSuffix?: string, wrapScope?: string, preserveReadingPosition?: boolean, identity?: string, instance?: string, reconnectAfterStop?: boolean, turnDetailsUrl?: string, view?: "preview" | "working" }} navigation
+ * @param {{ revision: number, revisions: number[], isWaiting?: boolean, sourceLabel?: string, titleSuffix?: string, wrapScope?: string, preserveReadingPosition?: boolean, identity?: string, instance?: string, reconnectAfterStop?: boolean, turnDetailsUrl?: string, view?: "preview" | "working", exportable?: boolean, pdfUrl?: string }} navigation
  * @param {string} [scriptNonce]
  */
 export function prepareBrowserWatchHtml(html, navigation, scriptNonce) {
@@ -368,8 +369,10 @@ export function prepareBrowserWatchHtml(html, navigation, scriptNonce) {
 	if (working) watchedHtml = watchedHtml.replace(/<body\b[^>]*>/i, body => `${body}<script>${PAGE_WIDTH_SOURCE}</script>`);
 
 	// A rendered preview can be saved as shown, as a standalone HTML file. An HTML file's
-	// page is the file itself, shown isolated, so there is nothing to export.
+	// page is the file itself, shown isolated, so there is nothing to export. Where the
+	// host can typeset the revision's source, it can also be saved as a PDF.
 	const exportable = !working && !isWaiting && navigation.exportable !== false;
+	const pdfUrl = exportable ? navigation.pdfUrl : undefined;
 	const sourceControl = sourceLabel
 		? `<span id="pi-markdown-preview-watch-source" data-watch-control="source" title="${escapeBrowserWatchHtmlAttribute(sourceLabel)}">${escapeBrowserWatchHtmlText(sourceLabel)}</span>`
 		: "";
@@ -390,8 +393,10 @@ export function prepareBrowserWatchHtml(html, navigation, scriptNonce) {
       <a id="pi-markdown-preview-watch-latest" data-watch-control="latest" title="Latest revision (Option/Alt+Shift+Right)" aria-keyshortcuts="Alt+Shift+ArrowRight" ${linkAttributes(isWaiting || revision === latestRevision ? undefined : latestRevision)}>Latest</a>
       <button data-watch-control="wrap-code" type="button" hidden></button>
       ${exportable ? `<button data-watch-control="export-html" type="button" data-export-name="${escapeBrowserWatchHtmlAttribute(sourceLabel || "")}" title="Download what's shown here as one HTML file" aria-live="polite">Export HTML</button>` : ""}
+      ${pdfUrl ? `<button data-watch-control="export-pdf" type="button" data-export-name="${escapeBrowserWatchHtmlAttribute(sourceLabel || "")}" data-pdf-url="${escapeBrowserWatchHtmlAttribute(pdfUrl)}" title="Download a PDF typeset from the source with Pandoc and LaTeX" aria-live="polite">Export PDF</button>` : ""}
       <button id="pi-markdown-preview-watch-shortcuts-button" data-watch-control="shortcuts" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="pi-markdown-preview-watch-shortcuts" title="Keyboard shortcuts (?)">Keyboard shortcuts</button>
     </div>
+    ${exportable ? `<p id="pi-markdown-preview-watch-export-note" data-watch-control="export-note" role="status" hidden></p>` : ""}
   </div>
   <button id="pi-markdown-preview-watch-copy-link" data-watch-control="copy-link" type="button" ${live ? 'disabled title="Copy link is not available for a live turn. Open its response from the status line once the turn completes."' : 'title="Copy an authenticated link for another browser"'} aria-live="polite">Copy link</button>
   <div id="pi-markdown-preview-watch-share-panel" data-watch-control="share-panel" role="dialog" aria-label="Transferable preview link" hidden>
@@ -694,33 +699,49 @@ export function prepareBrowserWatchHtml(html, navigation, scriptNonce) {
       copyFeedbackTimer = window.setTimeout(() => { copyLinkButton.textContent = 'Copy link'; }, 1400);
     }
   });
-  const exportButton = navigation?.querySelector('[data-watch-control="export-html"]');
-  let exporting = false;
-  let exportFeedbackTimer;
-  // While an export copies the page, following a newer response would leave it.
+  const exportNote = navigation?.querySelector('[data-watch-control="export-note"]');
+  const showExportNote = (text = '') => {
+    if (!exportNote) return;
+    exportNote.textContent = text;
+    exportNote.hidden = !text;
+  };
+  let exporting = 0;
+  const exportFeedbackTimers = new Map();
+  // While an export copies the page or waits for its PDF, following a newer response would leave it.
   let deferredRevisionState;
-  exportButton?.addEventListener('click', async () => {
-    if (exporting) return;
-    exporting = true;
-    clearTimeout(exportFeedbackTimer);
-    exportButton.textContent = 'Exporting…';
-    exportButton.setAttribute('aria-disabled', 'true');
-    exportButton.setAttribute('aria-busy', 'true');
-    try {
-      await window.PiMarkdownPreviewExport.downloadHtml(exportButton.getAttribute('data-export-name') || '');
-      exportButton.textContent = 'Exported';
-    } catch (error) {
-      console.error('Export failed:', error);
-      exportButton.textContent = error?.name === 'StillRendering' ? 'Still rendering' : 'Export failed';
-    } finally {
-      exporting = false;
-      exportButton.removeAttribute('aria-disabled');
-      exportButton.removeAttribute('aria-busy');
-      exportFeedbackTimer = window.setTimeout(() => { exportButton.textContent = 'Export HTML'; }, 1400);
-      // A newer response that arrived meanwhile is followed now.
-      if (deferredRevisionState) { const state = deferredRevisionState; deferredRevisionState = undefined; onRevisionState(state); }
-    }
-  });
+  const exportControl = (button, label, busyLabel, run) => {
+    let busy = false;
+    button?.addEventListener('click', async () => {
+      if (busy) return;
+      busy = true;
+      exporting += 1;
+      clearTimeout(exportFeedbackTimers.get(button));
+      showExportNote();
+      button.textContent = busyLabel;
+      button.setAttribute('aria-disabled', 'true');
+      button.setAttribute('aria-busy', 'true');
+      try {
+        showExportNote(await run(button.getAttribute('data-export-name') || ''));
+        button.textContent = 'Exported';
+      } catch (error) {
+        console.error('Export failed:', error);
+        button.textContent = error?.name === 'StillRendering' ? 'Still rendering' : 'Export failed';
+        // The host's reason, such as a missing LaTeX installation.
+        if (error?.name === 'ExportRefused') showExportNote(error.message);
+      } finally {
+        busy = false;
+        exporting -= 1;
+        button.removeAttribute('aria-disabled');
+        button.removeAttribute('aria-busy');
+        exportFeedbackTimers.set(button, window.setTimeout(() => { button.textContent = label; }, 1400));
+        // A newer response that arrived meanwhile is followed now.
+        if (!exporting && deferredRevisionState) { const state = deferredRevisionState; deferredRevisionState = undefined; onRevisionState(state); }
+      }
+    });
+  };
+  exportControl(navigation?.querySelector('[data-watch-control="export-html"]'), 'Export HTML', 'Exporting…', async name => { await window.PiMarkdownPreviewExport.downloadHtml(name); });
+  const pdfButton = navigation?.querySelector('[data-watch-control="export-pdf"]');
+  exportControl(pdfButton, 'Export PDF', 'Making PDF…', name => window.PiMarkdownPreviewExport.downloadPdf(pdfButton.getAttribute('data-pdf-url') || '', name));
   const canonicalTarget = new URL(revisionUrl(revision), window.location.href);
   if (previewLink && workingLink) { canonicalTarget.searchParams.set('identity', identity); canonicalTarget.searchParams.set('instance', instance); }
   const canonicalUrl = canonicalTarget.pathname + canonicalTarget.search + window.location.hash;
@@ -994,7 +1015,7 @@ export function prepareBrowserWatchHtml(html, navigation, scriptNonce) {
     window.removeEventListener('keydown', onPanelEscape);
     window.removeEventListener('keydown', clearRestoredPointerFocus, true);
     clearTimeout(copyFeedbackTimer);
-    clearTimeout(exportFeedbackTimer);
+    for (const timer of exportFeedbackTimers.values()) clearTimeout(timer);
   }, { once: true });
   window.addEventListener('pageshow', (event) => { if (event.persisted) window.location.reload(); });
 })();
@@ -1059,7 +1080,11 @@ export async function resolveBrowserWatchResource(rootPath, requestedPath) {
  * called for HEAD. A host following as many sessions as it allows throws an
  * error with `code: "LIVE_BUSY"`. `live.close()`, if present, is called when the server closes. `initialResponseKey`/updateDocument's `responseKey` let a
  * completed live turn link to its exact retained response.
- * @param {{ historyByteLimit?: number, historyLimit?: number, initialDocumentIsHistory?: boolean, sourceLabel?: string, preserveReadingPosition?: boolean, htmlFile?: string, port?: number, token?: string, titleSuffix?: string, expiredHint?: string, renderLocalDocument?: (path: string, signal: AbortSignal, sourceRevision?: number) => Promise<string>, nativePathAction?: (action: "open" | "reveal", path: string, kind: "file" | "directory") => Promise<void>, initialTurnDetails?: (signal: AbortSignal) => Promise<object>, initialResponseKey?: string, live?: { current: (signal?: AbortSignal) => Promise<string | undefined>, snapshot: (anchor: string, signal?: AbortSignal) => Promise<any>, close?: () => void } }} [options]
+ * `initialPdf` and updateDocument's `pdf` offer Export PDF for that revision. Called
+ * only when the page asks (never for HEAD or unretained revisions), it typesets the
+ * revision's source and returns the finished file's path with any warnings to show;
+ * it must respect cancellation. Its error messages are shown to the user.
+ * @param {{ historyByteLimit?: number, historyLimit?: number, initialDocumentIsHistory?: boolean, sourceLabel?: string, preserveReadingPosition?: boolean, htmlFile?: string, port?: number, token?: string, titleSuffix?: string, expiredHint?: string, renderLocalDocument?: (path: string, signal: AbortSignal, sourceRevision?: number) => Promise<string>, nativePathAction?: (action: "open" | "reveal", path: string, kind: "file" | "directory") => Promise<void>, initialTurnDetails?: (signal: AbortSignal) => Promise<object>, initialResponseKey?: string, initialPdf?: (signal: AbortSignal) => Promise<{ path: string, warnings?: string[] }>, live?: { current: (signal?: AbortSignal) => Promise<string | undefined>, snapshot: (anchor: string, signal?: AbortSignal) => Promise<any>, close?: () => void } }} [options]
  */
 export async function createBrowserWatchServer(initialHtml, resourceRoot, options = {}) {
 	const fixedPort = options.port ?? 0;
@@ -1160,9 +1185,11 @@ export async function createBrowserWatchServer(initialHtml, resourceRoot, option
 			byteSize: Buffer.byteLength(rewrittenHtml, "utf8"),
 		};
 	};
-	let documents = [{ ...buildDocument(1, initialHtml, lexicalResourceRoot, options.htmlFile), turnDetails: options.initialTurnDetails, responseKey: options.initialResponseKey }];
+	let documents = [{ ...buildDocument(1, initialHtml, lexicalResourceRoot, options.htmlFile), turnDetails: options.initialTurnDetails, responseKey: options.initialResponseKey, pdf: options.initialPdf }];
 	/** Per-document lazy reads: bounded concurrency, no persisted trace cache. */
 	const pendingTurns = new Map();
+	/** Per-document PDFs being made, likewise; a second request for one waits for the first. */
+	const pendingPdfs = new Map();
 	/** Recently opened document snapshots retain their exact media/link routes. */
 	const linkedDocuments = new Map();
 	/** @type {Map<string, { promise: Promise<ReturnType<typeof buildDocument>>, controller: AbortController }>} */
@@ -1185,7 +1212,7 @@ export async function createBrowserWatchServer(initialHtml, resourceRoot, option
 			historyBytes -= documents[0].byteSize;
 			retire(documents.shift());
 		}
-		for (const [document, pending] of pendingTurns) if (!documents.includes(document)) pending.controller.abort();
+		for (const [document, pending] of [...pendingTurns, ...pendingPdfs]) if (!documents.includes(document)) pending.controller.abort();
 	};
 	let revision = 1;
 	let hasHistoryDocument = options.initialDocumentIsHistory !== false;
@@ -1328,6 +1355,7 @@ export async function createBrowserWatchServer(initialHtml, resourceRoot, option
 				sourceLabel: options.sourceLabel,
 				titleSuffix: options.titleSuffix,
 				exportable: !selectedDocument.htmlFile,
+				pdfUrl: selectedDocument.pdf && !selectedDocument.htmlFile ? `${PDF_PREFIX}${selectedDocument.revision}?identity=${identity}&instance=${instance}` : undefined,
 				wrapScope,
 				preserveReadingPosition: options.preserveReadingPosition,
 				reconnectAfterStop: fixedPort !== 0,
@@ -1406,6 +1434,38 @@ export async function createBrowserWatchServer(initialHtml, resourceRoot, option
 					respondRecovery(req, res, retained ? 503 : 404, retained ? "Working unavailable" : "Response no longer retained",
 						retained ? "Recorded turn details could not be read. You can try again or view this response in Preview." : "This exact response is no longer available in the retained history.", retained ? document : undefined, false, retained);
 				}
+			}
+			return;
+		}
+
+		if (requestUrl.pathname.startsWith(PDF_PREFIX)) {
+			// Plain-text answers: the page fetches this and shows a refusal's text as the reason.
+			if (requestedIdentity !== identity) { respondText(res, 409, "This page belongs to a different preview. Reload it, then export again."); return; }
+			if (requestUrl.searchParams.get("instance") !== instance) { respondText(res, 409, "The preview has restarted since this page was opened. Reload it, then export again."); return; }
+			const rawRevision = requestUrl.pathname.slice(PDF_PREFIX.length);
+			const document = /^\d+$/.test(rawRevision) ? documents.find(d => String(d.revision) === rawRevision) : undefined;
+			const gone = "This revision is no longer kept by the preview, so it can't be exported.";
+			if (!document?.pdf || document.htmlFile) { respondText(res, 404, document ? "PDF export isn't available for this page." : gone); return; }
+			if (method === "HEAD") { res.writeHead(200, { ...NON_HTML_SECURITY_HEADERS, "Content-Type": "application/pdf" }); res.end(); return; }
+			let pending = pendingPdfs.get(document);
+			if (!pending) {
+				if (pendingPdfs.size >= 2) { respondText(res, 503, "Other PDFs are still being made. Try again shortly."); return; }
+				const controller = new AbortController();
+				pending = { controller, promise: Promise.resolve().then(() => document.pdf(controller.signal)) };
+				pendingPdfs.set(document, pending);
+				pending.promise.finally(() => pendingPdfs.delete(document)).catch(() => {});
+			}
+			try {
+				const made = await pending.promise;
+				if (closed || res.destroyed) return;
+				if (!documents.includes(document)) { respondText(res, 404, gone); return; }
+				// Header values are ASCII: the page decodes this.
+				const warnings = (made.warnings ?? []).join(" ").slice(0, 2000);
+				await sendBrowserFile(req, res, made.path, "application/pdf", { ...NON_HTML_SECURITY_HEADERS, ...(warnings ? { "X-Preview-Warning": encodeURIComponent(warnings) } : {}) });
+			} catch (error) {
+				if (closed || res.headersSent || res.destroyed) return;
+				const message = error instanceof Error ? error.message : String(error);
+				respondText(res, documents.includes(document) ? 500 : 404, documents.includes(document) ? `The PDF could not be made: ${message}`.slice(0, 4000) : gone);
 			}
 			return;
 		}
@@ -1932,11 +1992,11 @@ export async function createBrowserWatchServer(initialHtml, resourceRoot, option
 			prunePollingClients();
 			return eventClients.size + pollingClients.size;
 		},
-		/** @param {string} html @param {{ appendToHistory?: boolean, turnDetails?: (signal: AbortSignal) => Promise<object>, responseKey?: string }} [update] */
-		updateDocument(html, { appendToHistory = true, turnDetails, responseKey } = {}) {
+		/** @param {string} html @param {{ appendToHistory?: boolean, turnDetails?: (signal: AbortSignal) => Promise<object>, responseKey?: string, pdf?: (signal: AbortSignal) => Promise<{ path: string, warnings?: string[] }> }} [update] */
+		updateDocument(html, { appendToHistory = true, turnDetails, responseKey, pdf } = {}) {
 			if (closed) return documents[documents.length - 1].revision;
 			revision += 1;
-			const nextDocument = { ...buildDocument(revision, html, lexicalResourceRoot, options.htmlFile), turnDetails, responseKey };
+			const nextDocument = { ...buildDocument(revision, html, lexicalResourceRoot, options.htmlFile), turnDetails, responseKey, pdf };
 			if (appendToHistory && hasHistoryDocument) {
 				documents.push(nextDocument);
 			} else {
@@ -1956,7 +2016,7 @@ export async function createBrowserWatchServer(initialHtml, resourceRoot, option
 		async close() {
 			if (closed) return;
 			closed = true;
-			const pending = [...pendingDocuments.values(), ...pendingTurns.values()];
+			const pending = [...pendingDocuments.values(), ...pendingTurns.values(), ...pendingPdfs.values()];
 			for (const document of pending) document.controller.abort();
 			linkedDocuments.clear();
 			// Stopping the preview releases its live projection now, not at lease expiry.

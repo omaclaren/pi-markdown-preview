@@ -172,6 +172,17 @@ try {
 	assert.match(oneSession.html, /<title>one\.md — Markdown Preview<\/title>/);
 	assert.match(oneSession.html, /PiMarkdownPreviewReadingPosition\.install/, "Real file-watch commands should enable reading-position preservation.");
 	assert.match(oneSession.html, /data-watch-control="source"[^>]*>one\.md<\/span>/);
+	// Export PDF: the file's source, typeset as /preview --pdf does, only when the page asks.
+	const pdfUrlOf = page => /data-pdf-url="([^"]+)"/.exec(page)?.[1].replaceAll("&amp;", "&");
+	assert.ok(pdfUrlOf(oneSession.html), "A watched Markdown file offers Export PDF.");
+	const latex = process.env.PANDOC_PDF_ENGINE?.trim() || "xelatex";
+	if (spawnSync("sh", ["-c", `command -v "$1"`, "sh", latex]).status === 0) {
+		const pdf = await fetch(new URL(pdfUrlOf(oneSession.html), oneSession.origin), { headers: { cookie: oneSession.cookie } });
+		const body = Buffer.from(await pdf.arrayBuffer());
+		assert.equal(pdf.status, 200, body.toString("utf8"));
+		assert.equal(pdf.headers.get("content-type"), "application/pdf");
+		assert.equal(body.subarray(0, 5).toString("latin1"), "%PDF-");
+	} else console.log(`Export PDF check skipped: ${latex} is not installed.`);
 	const documentLinks = page => [...page.matchAll(/<a\b[^>]*href="(\/__pi_markdown_preview_document__\/[^ "]+)"/g)].map(match => match[1].replaceAll("&amp;", "&"));
 	const linkedPage = async (watch, link) => {
 		const response = await fetch(new URL(link, watch.origin), { headers: { cookie: watch.cookie } });
@@ -215,7 +226,10 @@ try {
 	assert.equal(responseRevision, 2, "The latest response follows one seeded earlier response.");
 	assert.match(responseSession.html, /data-watch-control="count"[^>]*>2\/2</);
 	const seededPage = await fetch(new URL("/?revision=1", responseSession.origin), { headers: { cookie: responseSession.cookie } });
-	assert.match(await seededPage.text(), /Earlier finished answer/, "The seeded history holds the earlier finished response.");
+	const seededHtml = await seededPage.text();
+	assert.match(seededHtml, /Earlier finished answer/, "The seeded history holds the earlier finished response.");
+	assert.match(pdfUrlOf(responseSession.html) ?? "", /^\/__pi_markdown_preview_pdf__\/2\?/, "The latest response offers Export PDF.");
+	assert.match(pdfUrlOf(seededHtml) ?? "", /^\/__pi_markdown_preview_pdf__\/1\?/, "So does the seeded earlier one.");
 	assert.ok(notifications.some(e => e.message?.includes("Tip: start with /preview-browser --watch --working to see prompts and activity.")), "A response watcher without Working suggests --working.");
 	const beforeDetailsUpgrade = notifications.length;
 	await command("/preview-browser -w --working");

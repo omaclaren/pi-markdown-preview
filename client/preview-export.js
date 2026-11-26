@@ -1,6 +1,6 @@
 // Export of a watched preview: a standalone HTML file of the response or file as the
-// page shows it. Everything happens in this page: the file is built from what is already rendered, so the
-// server gains no route, and the file carries no script and no link to the preview.
+// page shows it, built here from what is already rendered, so the file carries no script
+// and no link to the preview; or a PDF that the preview's host typesets from the source.
 (() => {
 	// Same-origin images and drawn figures are copied into the file, within these limits.
 	const IMAGE_BYTES = 16 * 1024 * 1024;
@@ -184,26 +184,47 @@
 	 * A file name from what the preview shows (a session's label or a file's name, else the
 	 * page title without the preview's own name), safe on any file system.
 	 */
-	const fileName = (label = "") => {
+	const fileName = (label = "", extension = "html") => {
 		let name = (label.trim() || document.title.replace(/ — [^—]*$/, ""))
 			.replace(/\.(?:md|markdown|tex)$/i, "")
 			.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, "-").replace(/\s+/g, " ").trim().slice(0, 120);
 		name = byBytes(name, 200).replace(/[. ]+$/, "").trim();
 		// Names Windows reserves for devices, whatever the extension.
 		if (/^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i.test(name)) name = `_${name}`;
-		return `${name || "preview"}.html`;
+		return `${name || "preview"}.${extension}`;
 	};
 
-	async function downloadHtml(label) {
-		const text = await standaloneHtml();
-		const url = URL.createObjectURL(new Blob([text], { type: "text/html;charset=utf-8" }));
-		const link = Object.assign(document.createElement("a"), { href: url, download: fileName(label) });
+	const save = (blob, name) => {
+		const url = URL.createObjectURL(blob);
+		const link = Object.assign(document.createElement("a"), { href: url, download: name });
 		document.body.append(link);
 		link.click();
 		link.remove();
 		setTimeout(() => URL.revokeObjectURL(url), 60_000);
-		return link.download;
+		return name;
+	};
+
+	async function downloadHtml(label) {
+		return save(new Blob([await standaloneHtml()], { type: "text/html;charset=utf-8" }), fileName(label));
 	}
 
-	window.PiMarkdownPreviewExport = { standaloneHtml, downloadHtml, fileName };
+	/** Raised with the preview's own explanation, for the page to show as is. */
+	const refused = message => Object.assign(new Error(message), { name: "ExportRefused" });
+
+	/**
+	 * Saves the PDF the preview's host makes from this revision's source (pandoc and
+	 * LaTeX). Resolves to a note for the user, such as diagrams left as code, if any.
+	 */
+	async function downloadPdf(url, label) {
+		const response = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+		if (!response.ok) throw refused((await response.text().catch(() => "")).trim() || `The PDF could not be made (${response.status}).`);
+		if (!/^application\/pdf\b/i.test(response.headers.get("content-type") || "")) throw refused("The preview didn't return a PDF.");
+		const blob = await response.blob();
+		save(blob, fileName(label, "pdf"));
+		const warning = response.headers.get("x-preview-warning");
+		if (!warning) return undefined;
+		try { return decodeURIComponent(warning); } catch { return undefined; }
+	}
+
+	window.PiMarkdownPreviewExport = { standaloneHtml, downloadHtml, downloadPdf, fileName };
 })();

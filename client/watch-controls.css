@@ -95,6 +95,16 @@ body.pi-preview-working main { padding-top: max(72px, calc(var(--pi-preview-watc
   gap: 0.25rem;
 }
 #pi-markdown-preview-watch-shortcuts-button { grid-column: 1 / -1; }
+#pi-markdown-preview-watch-export-note {
+  color: var(--muted, GrayText);
+  line-height: 1.4;
+  margin: 0.5rem 0.35rem 0.15rem;
+  max-height: 12em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+#pi-markdown-preview-watch-export-note[hidden] { display: none; }
 #pi-markdown-preview-watch-shortcuts { max-width: calc(100vw - 1.2rem); min-width: min(18rem, calc(100vw - 1.2rem)); width: max-content; }
 #pi-markdown-preview-watch-shortcuts:focus { outline: none; }
 .pi-preview-shortcuts-head { align-items: center; display: flex; justify-content: space-between; padding-left: 0.35rem; }
