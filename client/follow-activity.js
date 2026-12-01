@@ -57,8 +57,9 @@
    // Preview or Working of the latest response: watch for a turn starting.
    // One request at a time, with a deadline; leaving, hiding or turning it off cancels it.
    // An export in progress keeps the page (its download would be lost; the watch page counts
-   // them), and so does its note, until read.
-   const exporting = () => (window.__piMarkdownPreviewExports || 0) > 0 || Boolean(document.querySelector('[data-watch-control="export-note"]:not([hidden])'));
+   // them), and so does its note while it's showing, until read.
+   const shownNote = () => { const note = document.querySelector('[data-watch-control="export-note"]'); return Boolean(note && !note.hidden && !note.closest('[hidden]')); };
+   const exporting = () => (window.__piMarkdownPreviewExports || 0) > 0 || shownNote();
    const eligible = () => enabled && !navigating && view !== 'live' && latest() && document.visibilityState === 'visible' && !exporting();
    function cancel() {
     clearTimeout(timer);

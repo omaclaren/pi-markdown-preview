@@ -2859,8 +2859,12 @@ async function ensurePdfPreamble(): Promise<string> {
 	await mkdir(CACHE_DIR, { recursive: true });
 	// Written whole and moved into place: another export may be reading it.
 	const staging = `${PDF_PREAMBLE_PATH}.${process.pid}.${randomBytes(6).toString("hex")}`;
-	await writeFile(staging, PDF_PREAMBLE, "utf-8");
-	await rename(staging, PDF_PREAMBLE_PATH).catch(async (error) => { await unlink(staging).catch(() => {}); throw error; });
+	try {
+		await writeFile(staging, PDF_PREAMBLE, "utf-8");
+		await rename(staging, PDF_PREAMBLE_PATH);
+	} finally {
+		await unlink(staging).catch(() => {});
+	}
 	return PDF_PREAMBLE_PATH;
 }
 
@@ -2915,24 +2919,36 @@ async function compileLatexToPdf(
 
 /**
  * \include{chapters/x} writes chapters/x.aux beside TeX's other outputs: the output folder
- * gets the project's folders, empty (a bounded number, not hidden ones or dependencies).
+ * gets the folders the document \includes into, then the project's others, empty, nearest
+ * first (a bounded number; linked folders count, hidden ones and dependencies don't).
  */
-async function mirrorProjectFolders(from: string, to: string, signal?: AbortSignal): Promise<void> {
+async function mirrorProjectFolders(from: string, to: string, latexSource: string, signal?: AbortSignal): Promise<void> {
+	for (const [, name] of latexSource.matchAll(/\\include\s*\{([^{}]+)\}/g)) {
+		const folder = dirname(name.trim());
+		if (folder === "." || isAbsolute(folder) || folder.split(/[\\/]/).includes("..")) continue;
+		await mkdir(join(to, folder), { recursive: true });
+	}
 	let budget = 500;
-	const walk = async (relative: string, depth: number): Promise<void> => {
-		if (depth > 6) return;
-		let entries;
-		try { entries = await readdir(join(from, relative), { withFileTypes: true }); } catch { return; }
-		for (const entry of entries) {
-			if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "node_modules") continue;
-			if (--budget < 0) return;
-			throwIfPreviewCancelled(signal);
-			const folder = join(relative, entry.name);
-			await mkdir(join(to, folder), { recursive: true });
-			await walk(folder, depth + 1);
+	let level = [""];
+	for (let depth = 1; depth <= 6 && level.length > 0; depth++) {
+		const next: string[] = [];
+		for (const relative of level) {
+			let entries;
+			try { entries = await readdir(join(from, relative), { withFileTypes: true }); } catch { continue; }
+			for (const entry of entries) {
+				if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+				const folder = join(relative, entry.name);
+				const isFolder = entry.isDirectory()
+					|| (entry.isSymbolicLink() && await stat(join(from, folder)).then(info => info.isDirectory(), () => false));
+				if (!isFolder) continue;
+				if (--budget < 0) return;
+				throwIfPreviewCancelled(signal);
+				await mkdir(join(to, folder), { recursive: true });
+				next.push(folder);
+			}
 		}
-	};
-	await walk("", 1);
+		level = next;
+	}
 }
 
 // TeX's own files go to a folder of their own under names no project uses, so a project
@@ -2952,7 +2968,7 @@ async function compileLatexInFolder(
 
 	// Symlink resource directory contents so \includegraphics can find figures.
 	if (resourcePath) {
-		await mirrorProjectFolders(resourcePath, join(folder, LATEX_OUTPUT_FOLDER), signal);
+		await mirrorProjectFolders(resourcePath, join(folder, LATEX_OUTPUT_FOLDER), latexSource, signal);
 		const { readdirSync } = await import("node:fs");
 		try {
 			for (const entry of readdirSync(resourcePath)) {
@@ -3247,6 +3263,7 @@ async function renderMarkdownToPdfViaGeneratedLatex(markdown: string, outputPath
 			signal,
 			timeoutMs: getPdfRenderTimeoutMs(),
 			cwd: folder,
+			env: confinedTexEnvironment(),
 		});
 		if (result.code !== 0) {
 			const stderr = result.stderr.toString("utf-8").trim();
@@ -3500,6 +3517,9 @@ async function renderPreviewPdfToFile(
 		.update("pdf")
 		.update("\u0000")
 		.update(buildRenderCacheKey("pdf", resourcePath, isLatex))
+		.update("\u0000")
+		// A project's LaTeX and the same LaTeX confined can typeset differently.
+		.update(isLatex && latexProject ? "project" : "confined")
 		.update("\u0000")
 		.update(markdownForPdf)
 		.digest("hex");

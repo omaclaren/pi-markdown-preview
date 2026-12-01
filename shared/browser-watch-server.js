@@ -538,10 +538,12 @@ export function prepareBrowserWatchHtml(html, navigation, scriptNonce) {
   // Set once the export controls exist: closing the menu dismisses an export's note.
   let onControlsClosed = () => {};
   const closeControls = () => {
-    if (controlsPanel && !controlsPanel.hidden) onControlsClosed();
+    const wasOpen = Boolean(controlsPanel && !controlsPanel.hidden);
     if (controlsPanel) controlsPanel.hidden = true;
     controlsToggle?.setAttribute('aria-expanded', 'false');
     if (controlsToggle) controlsToggle.title = 'Show preview controls';
+    // Closed first, so a page this leads to doesn't reopen the menu.
+    if (wasOpen) onControlsClosed();
   };
   const closeShare = () => {
     if (sharePanel) sharePanel.hidden = true;
@@ -715,10 +717,11 @@ export function prepareBrowserWatchHtml(html, navigation, scriptNonce) {
     exportNote.hidden = !text;
   };
   // While a note is shown, the page stays so it can be read: a newer response shows as New.
-  // Closing the menu dismisses it, and the page follows again, as does Follow activity.
-  const holdingForNote = () => Boolean(exportNote && !exportNote.hidden);
+  // Closing the menu dismisses it, and the page follows again, as does Follow activity. A
+  // note in a closed menu is not being read, so it holds nothing.
+  const holdingForNote = () => Boolean(exportNote && !exportNote.hidden && controlsPanel && !controlsPanel.hidden);
   onControlsClosed = () => {
-    if (!holdingForNote()) return;
+    if (!exportNote || exportNote.hidden) return;
     showExportNote(exportNoteOwner);
     const latest = revisions[revisions.length - 1];
     if (followingLatest && !exporting && !navigating && latest !== undefined && latest !== revision) navigateTo(latestUrl(), !revisions.includes(revision));

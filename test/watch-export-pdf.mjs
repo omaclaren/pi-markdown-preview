@@ -59,8 +59,11 @@ test("Export PDF: the host typesets the revision's own source only when asked, o
 	await writeFile(made, pdfBytes);
 	const release = gate();
 	const host = fakeRenderer(made, { first: release });
-	const server = await createBrowserWatchServer(shown("One"), root, { sourceLabel: "notes.md", renderPdf: host.renderPdf, initialPdfSource: { text: "first warn" } });
+	const initialSource = { text: "first warn" };
+	const server = await createBrowserWatchServer(shown("One"), root, { sourceLabel: "notes.md", renderPdf: host.renderPdf, initialPdfSource: initialSource });
 	servers.push(server);
+	// What the server keeps is what it was given, whatever the caller does with its object after.
+	initialSource.text = "changed later";
 	const { html, headers } = await login(server.url);
 	assert.equal(offersPdf(html), true);
 	const url = new URL(pdfUrlOf(html), server.url);
@@ -183,8 +186,8 @@ test("Export PDF: the menu saves the PDF named after the source and keeps the ho
 	t.after(async () => { await browser?.close(); await server?.close(); await rm(root, { recursive: true, force: true }); });
 	const made = join(root, "made.pdf");
 	await writeFile(made, pdfBytes);
-	const slow = gate();
-	const host = fakeRenderer(made, { slow });
+	const slow = gate(), later = gate();
+	const host = fakeRenderer(made, { slow, later });
 	server = await createBrowserWatchServer(shell, root, { sourceLabel: "report.md", renderPdf: host.renderPdf, initialPdfSource: { text: "warn" } });
 	browser = await launch(root);
 	const page = await browser.newPage();
@@ -235,13 +238,25 @@ test("Export PDF: the menu saves the PDF named after the source and keeps the ho
 	assert.equal(await label("export-pdf"), "Export failed");
 	assert.equal(await note(), `The PDF could not be made: ${NO_LATEX}`);
 	await page.evaluate(() => { window.__stayed = true; });
-	server.updateDocument(shown("Newest"), { appendToHistory: true, pdfSource: { text: "newest" } });
+	server.updateDocument(shown("Newest"), { appendToHistory: true, pdfSource: { text: "later warn" } });
 	await page.waitForFunction(() => !document.querySelector('[data-watch-control="new"]').hidden);
 	assert.equal(await page.evaluate(() => window.__stayed), true);
 	assert.equal(await note(), `The PDF could not be made: ${NO_LATEX}`);
-	// Closing the menu dismisses the note, and the page follows again.
+	// Closing the menu dismisses the note, and the page follows again, with the menu closed.
 	await Promise.all([page.waitForNavigation(), page.keyboard.press("Escape")]);
 	assert.match(await page.$eval("#preview-root", root => root.textContent), /Newest/);
+	assert.equal(await page.$eval('[data-watch-control="controls"]', panel => panel.hidden), true);
+
+	// A note for a menu already closed isn't being read: it doesn't keep the page.
+	await stubDownloads();
+	await openMenu();
+	await page.click('[data-watch-control="export-pdf"]');
+	await page.keyboard.press("Escape");
+	later.open();
+	await settled("export-pdf");
+	assert.equal(await page.$eval('[data-watch-control="export-note"]', element => element.textContent), MERMAID);
+	await Promise.all([page.waitForNavigation(), Promise.resolve().then(() => server.updateDocument(shown("After"), { appendToHistory: true }))]);
+	assert.match(await page.$eval("#preview-root", root => root.textContent), /After/);
 	assert.deepEqual(errors, []);
 });
 
