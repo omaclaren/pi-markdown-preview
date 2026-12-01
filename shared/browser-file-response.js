@@ -2,9 +2,14 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 
-/** Stream a caller-authorized file, including single byte ranges for native PDF/media viewers. */
-export async function sendBrowserFile(req, res, path, contentType, headers = {}) {
+/**
+ * Stream a caller-authorized file, including single byte ranges for native PDF/media viewers.
+ * `stillWanted`, if given, is asked once the file is found, just before anything is sent:
+ * false sends nothing and returns false, so the caller can answer instead.
+ */
+export async function sendBrowserFile(req, res, path, contentType, headers = {}, stillWanted) {
 	const info = await stat(path);
+	if (stillWanted && !stillWanted()) return false;
 	if (!info.isFile()) { res.writeHead(404, headers); res.end(); return; }
 	if (req.aborted || res.destroyed) return;
 	let start = 0, end = info.size - 1, partial = false;

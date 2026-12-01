@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { spawn, spawnSync } from "node:child_process";
-import { chmod, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +23,19 @@ const realPandocPath = process.env.PANDOC_PATH?.trim()
 assert.ok(realPandocPath, "Pandoc is required for multi-watch integration checks.");
 await mkdir(bin);
 await writeFile(fakeCmuxPath, '#!/bin/sh\nprintf "%s\\n" "$3" >> "$PMP_OPEN_LOG"\n');
-await writeFile(fakePandocPath, '#!/bin/sh\n[ -f "$PMP_PANDOC_DELAY_FILE" ] && sleep 0.6\nexec "$PMP_REAL_PANDOC" "$@"\n');
+// PDF runs are recorded: the source typeset, TeX's read setting and pandoc's working folder.
+const pdfRuns = join(root, "pdf-runs");
+await mkdir(pdfRuns);
+await writeFile(fakePandocPath, [
+	"#!/bin/sh",
+	'[ -f "$PMP_PANDOC_DELAY_FILE" ] && sleep 0.6',
+	'case " $* " in *" --pdf-engine="*)',
+	'  f="$PMP_PDF_RUNS/$$.md"; cat > "$f"; printf "%s %s\\n" "${openin_any:-unset}" "$(pwd)" > "$f.env"',
+	'  exec "$PMP_REAL_PANDOC" "$@" < "$f";;',
+	"esac",
+	'exec "$PMP_REAL_PANDOC" "$@"',
+	"",
+].join("\n"));
 await chmod(fakeCmuxPath, 0o755);
 await chmod(fakePandocPath, 0o755);
 await writeFile(openLog, "");
@@ -71,6 +83,7 @@ const env = {
 	PI_MARKDOWN_PREVIEW_REGISTER_EXPORT_TOOL: "0",
 	PMP_OPEN_LOG: openLog,
 	PMP_PANDOC_DELAY_FILE: pandocDelayFile,
+	PMP_PDF_RUNS: pdfRuns,
 	PMP_REAL_PANDOC: realPandocPath,
 };
 const piCommand = process.env.PI_MARKDOWN_PREVIEW_TEST_PI_COMMAND || join(repo, "node_modules", ".bin", "pi");
@@ -176,13 +189,26 @@ try {
 	const pdfUrlOf = page => /data-pdf-url="([^"]+)"/.exec(page)?.[1].replaceAll("&amp;", "&");
 	assert.ok(pdfUrlOf(oneSession.html), "A watched Markdown file offers Export PDF.");
 	const latex = process.env.PANDOC_PDF_ENGINE?.trim() || "xelatex";
-	if (spawnSync("sh", ["-c", `command -v "$1"`, "sh", latex]).status === 0) {
-		const pdf = await fetch(new URL(pdfUrlOf(oneSession.html), oneSession.origin), { headers: { cookie: oneSession.cookie } });
+	const hasLatex = spawnSync("sh", ["-c", `command -v "$1"`, "sh", latex]).status === 0;
+	// Each export is recorded by the fake pandoc; without LaTeX it fails, but is still recorded.
+	const exportPdf = async (watch, url) => {
+		const before = new Set(await readdir(pdfRuns));
+		const pdf = await fetch(new URL(url, watch.origin), { headers: { cookie: watch.cookie } });
 		const body = Buffer.from(await pdf.arrayBuffer());
-		assert.equal(pdf.status, 200, body.toString("utf8"));
-		assert.equal(pdf.headers.get("content-type"), "application/pdf");
-		assert.equal(body.subarray(0, 5).toString("latin1"), "%PDF-");
-	} else console.log(`Export PDF check skipped: ${latex} is not installed.`);
+		if (hasLatex) {
+			assert.equal(pdf.status, 200, body.toString("utf8"));
+			assert.equal(pdf.headers.get("content-type"), "application/pdf");
+			assert.equal(body.subarray(0, 5).toString("latin1"), "%PDF-");
+		}
+		const runs = (await readdir(pdfRuns)).filter(name => name.endsWith(".md") && !before.has(name));
+		assert.equal(runs.length, 1, "One pandoc run per export.");
+		const [setting, cwd] = (await readFile(join(pdfRuns, `${runs[0]}.env`), "utf8")).trim().split(" ");
+		assert.equal(setting, "p", "TeX may read only its own folder's files.");
+		assert.notEqual(cwd, root, "Pandoc runs TeX away from the project.");
+		return await readFile(join(pdfRuns, runs[0]), "utf8");
+	};
+	assert.match(await exportPdf(oneSession, pdfUrlOf(oneSession.html)), /Version one/, "The file's PDF is typeset from its source.");
+	if (!hasLatex) console.log(`Export PDF: ${latex} is not installed, so only the sources typeset were checked.`);
 	const documentLinks = page => [...page.matchAll(/<a\b[^>]*href="(\/__pi_markdown_preview_document__\/[^ "]+)"/g)].map(match => match[1].replaceAll("&amp;", "&"));
 	const linkedPage = async (watch, link) => {
 		const response = await fetch(new URL(link, watch.origin), { headers: { cookie: watch.cookie } });
@@ -230,6 +256,8 @@ try {
 	assert.match(seededHtml, /Earlier finished answer/, "The seeded history holds the earlier finished response.");
 	assert.match(pdfUrlOf(responseSession.html) ?? "", /^\/__pi_markdown_preview_pdf__\/2\?/, "The latest response offers Export PDF.");
 	assert.match(pdfUrlOf(seededHtml) ?? "", /^\/__pi_markdown_preview_pdf__\/1\?/, "So does the seeded earlier one.");
+	assert.match(await exportPdf(responseSession, pdfUrlOf(seededHtml)), /Earlier finished answer/, "The seeded response's PDF is typeset from it.");
+	assert.match(seededHtml, /data-watch-control="export-pdf" type="button" data-export-name="[^"]+ [0-9a-f]{8}"/, "Downloads are named after the session.");
 	assert.ok(notifications.some(e => e.message?.includes("Tip: start with /preview-browser --watch --working to see prompts and activity.")), "A response watcher without Working suggests --working.");
 	const beforeDetailsUpgrade = notifications.length;
 	await command("/preview-browser -w --working");

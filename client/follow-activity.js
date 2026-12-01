@@ -56,7 +56,10 @@
 
    // Preview or Working of the latest response: watch for a turn starting.
    // One request at a time, with a deadline; leaving, hiding or turning it off cancels it.
-   const eligible = () => enabled && !navigating && view !== 'live' && latest() && document.visibilityState === 'visible';
+   // An export in progress keeps the page (its download would be lost; the watch page counts
+   // them), and so does its note, until read.
+   const exporting = () => (window.__piMarkdownPreviewExports || 0) > 0 || Boolean(document.querySelector('[data-watch-control="export-note"]:not([hidden])'));
+   const eligible = () => enabled && !navigating && view !== 'live' && latest() && document.visibilityState === 'visible' && !exporting();
    function cancel() {
     clearTimeout(timer);
     request?.abort();
@@ -87,6 +90,7 @@
      }
     }
    }
+   document.addEventListener('pi-markdown-preview-exports-done', () => { if (eligible()) void poll(); });
    // This page's response is no longer the latest: its Working stays fixed.
    document.addEventListener('pi-markdown-preview-latest-changed', () => {
     if (latest()) void poll();

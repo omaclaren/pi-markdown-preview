@@ -94,6 +94,7 @@ export function buildWindowsCmdCommandLine(command, args) {
  * @param {string[]} args
  * @param {{
  *   cwd?: string,
+ *   env?: NodeJS.ProcessEnv,
  *   input?: string | Buffer | Uint8Array,
  *   label?: string,
  *   maxStderrBytes: number,
@@ -131,6 +132,7 @@ export async function runBoundedProcess(command, args, options) {
 				: args;
 			child = spawn(executable, childArgs, {
 				cwd: options.cwd,
+				env: options.env,
 				detached: process.platform !== "win32",
 				stdio: ["pipe", "pipe", "pipe"],
 				windowsHide: true,

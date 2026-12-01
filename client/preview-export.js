@@ -216,10 +216,16 @@
 	 * LaTeX). Resolves to a note for the user, such as diagrams left as code, if any.
 	 */
 	async function downloadPdf(url, label) {
-		const response = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+		let response;
+		try {
+			response = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+		} catch {
+			throw refused("The preview didn't answer. It may have stopped: reload the page to check.");
+		}
 		if (!response.ok) throw refused((await response.text().catch(() => "")).trim() || `The PDF could not be made (${response.status}).`);
 		if (!/^application\/pdf\b/i.test(response.headers.get("content-type") || "")) throw refused("The preview didn't return a PDF.");
-		const blob = await response.blob();
+		let blob;
+		try { blob = await response.blob(); } catch { throw refused("The PDF didn't arrive in full. The preview may have stopped: reload the page to check."); }
 		save(blob, fileName(label, "pdf"));
 		const warning = response.headers.get("x-preview-warning");
 		if (!warning) return undefined;

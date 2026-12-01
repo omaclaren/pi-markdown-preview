@@ -437,11 +437,13 @@ function needsWindowsCommandShell(command: string): boolean {
 async function runPandocProcess(
 	args: string[],
 	input: string,
-	options: { label: string; timeoutMs: number; signal?: AbortSignal },
+	options: { label: string; timeoutMs: number; signal?: AbortSignal; cwd?: string; env?: NodeJS.ProcessEnv },
 ): Promise<{ code: number | null; signal: NodeJS.Signals | null; stderr: Buffer; stdout: Buffer }> {
 	const pandocCommand = process.env.PANDOC_PATH?.trim() || "pandoc";
 	try {
 		return await runBoundedProcess(pandocCommand, args, {
+			cwd: options.cwd,
+			env: options.env,
 			input,
 			label: options.label,
 			maxStderrBytes: MAX_RENDER_PROCESS_STDERR_BYTES,
@@ -1094,11 +1096,17 @@ function piTurnDetails(ctx: ExtensionContext, response: AssistantResponseSnapsho
 // The key a live turn's recorded end uses (pi:<entry id>), so a finished turn links to its response.
 const piResponseKey = (response: AssistantResponseSnapshot | undefined) => response?.entryId ? `pi:${response.entryId}` : undefined;
 
-/** The watch page's Export PDF for one revision: its source, typeset as /preview --pdf does, when asked. */
-const browserWatchPdf = (markdown: string, resourcePath: string, isLatex = false) => async (signal: AbortSignal) => {
+/** The watch page's Export PDF: a revision's source, typeset as /preview --pdf does, when asked. */
+const browserWatchPdf = (resourcePath: string) => async (source: { text: string; isLatex?: boolean }, signal: AbortSignal) => {
 	const warnings: string[] = [];
-	const path = await renderPreviewPdfToFile(markdown, undefined, resourcePath, isLatex, (message) => warnings.push(message), signal);
+	const path = await renderPreviewPdfToFile(source.text, undefined, resourcePath, source.isLatex === true, (message) => warnings.push(message), signal);
 	return { path, warnings };
+};
+
+/** Downloads from a response watch are named after the Pi session. */
+const piExportName = (ctx: ExtensionContext) => {
+	const manager = ctx.sessionManager;
+	return manager.getSessionName()?.trim() || `${basename(ctx.cwd)} ${manager.getSessionId().slice(0, 8)}`;
 };
 
 const PI_LIVE_LEASE_MS = 30_000;
@@ -2850,35 +2858,60 @@ async function ensurePdfPreamble(): Promise<string> {
 	return PDF_PREAMBLE_PATH;
 }
 
+/**
+ * Markdown, a response's or a file's, is typeset with TeX confined to what pandoc hands it.
+ * Raw TeX and maths in the source reach TeX, so otherwise a response could read a local
+ * file into its PDF. TeX runs in an empty working folder (pandoc copies the images it uses
+ * in), may read only relative names there and TeX's own files, writes only there and runs
+ * no commands. These are TeX Live's settings (kpathsea); other engines keep their own.
+ * The PDF driver (xdvipdfmx) still opens an image or PDF that raw TeX names by full path;
+ * only an operating-system sandbox would stop that.
+ * A LaTeX file is compiled as the project it belongs to, without these limits.
+ */
+const CONFINED_TEX_SETTINGS = { openin_any: "p", openout_any: "p", shell_escape: "f" };
+const confinedTexEnvironment = (): NodeJS.ProcessEnv => {
+	const environment: NodeJS.ProcessEnv = { ...process.env, ...CONFINED_TEX_SETTINGS };
+	// A search path set for the user's own documents would let TeX find files by relative name.
+	delete environment.TEXINPUTS;
+	return environment;
+};
+
+/** Runs `work` in a new folder in the cache, removed afterwards (links in it are removed, not followed). */
+async function withPdfWorkFolder<T>(signal: AbortSignal | undefined, work: (folder: string) => Promise<T>): Promise<T> {
+	throwIfPreviewCancelled(signal);
+	await mkdir(CACHE_DIR, { recursive: true });
+	const folder = await mkdtemp(join(CACHE_DIR, "_latex_"));
+	try {
+		return await work(folder);
+	} finally {
+		await rm(folder, { recursive: true, force: true }).catch(() => {});
+	}
+}
+
+/** A LaTeX file, compiled beside links to its folder's entries so its \input and figures resolve. */
 async function compileLatexToPdf(
 	latexSource: string,
 	outputPath: string,
 	resourcePath?: string,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const engine = process.env.PANDOC_PDF_ENGINE?.trim() || "xelatex";
-	throwIfPreviewCancelled(signal);
-	await mkdir(CACHE_DIR, { recursive: true });
-	// A working folder of its own, removed afterwards: the watch page can export again and again.
-	const tmpDir = await mkdtemp(join(CACHE_DIR, "_latex_"));
-	try {
-		await compileLatexInFolder(engine, tmpDir, latexSource, outputPath, resourcePath, signal);
-	} finally {
-		// Symlinks to the resource folder's entries are removed, not followed.
-		await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-	}
+	await withPdfWorkFolder(signal, folder => compileLatexInFolder(folder, latexSource, outputPath, { resourcePath, signal }));
 }
 
+// TeX's own files go to a folder of their own under names no project uses, so a project
+// file linked into the working folder (an input.log, say) is never written through.
+const LATEX_JOB = "pi-preview-input";
+const LATEX_OUTPUT_FOLDER = "pi-preview-output";
+
 async function compileLatexInFolder(
-	engine: string,
-	tmpDir: string,
+	folder: string,
 	latexSource: string,
 	outputPath: string,
-	resourcePath?: string,
-	signal?: AbortSignal,
+	{ resourcePath, env, signal }: { resourcePath?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
 ): Promise<void> {
-	const texPath = join(tmpDir, "input.tex");
-	await writeFile(texPath, latexSource, { encoding: "utf-8", signal });
+	const engine = process.env.PANDOC_PDF_ENGINE?.trim() || "xelatex";
+	await mkdir(join(folder, LATEX_OUTPUT_FOLDER));
+	await writeFile(join(folder, `${LATEX_JOB}.tex`), latexSource, { encoding: "utf-8", signal });
 
 	// Symlink resource directory contents so \includegraphics can find figures.
 	if (resourcePath) {
@@ -2887,7 +2920,7 @@ async function compileLatexInFolder(
 			for (const entry of readdirSync(resourcePath)) {
 				throwIfPreviewCancelled(signal);
 				const src = join(resourcePath, entry);
-				const dest = join(tmpDir, entry);
+				const dest = join(folder, entry);
 				try { await import("node:fs/promises").then(fs => fs.symlink(src, dest)); } catch { /* ignore collisions */ }
 			}
 		} catch (error) {
@@ -2897,17 +2930,19 @@ async function compileLatexInFolder(
 		}
 	}
 
-	// Run twice for cross-references (\ref, \eqref, \label).
+	// Run twice for cross-references (\ref, \eqref, \label). Names are relative to the
+	// working folder, as confined TeX requires.
 	for (let pass = 1; pass <= 2; pass++) {
 		let result;
 		try {
 			result = await runBoundedProcess(engine, [
 				"-interaction=nonstopmode",
 				"-halt-on-error",
-				"-output-directory", tmpDir,
-				texPath,
+				"-output-directory", LATEX_OUTPUT_FOLDER,
+				`${LATEX_JOB}.tex`,
 			], {
-				cwd: tmpDir,
+				cwd: folder,
+				env,
 				label: `${engine} pass ${pass}`,
 				maxStderrBytes: MAX_RENDER_PROCESS_STDERR_BYTES,
 				maxStdoutBytes: MAX_RENDER_PROCESS_STDOUT_BYTES,
@@ -2930,7 +2965,7 @@ async function compileLatexInFolder(
 	}
 
 	throwIfPreviewCancelled(signal);
-	const generatedPdf = join(tmpDir, "input.pdf");
+	const generatedPdf = join(folder, LATEX_OUTPUT_FOLDER, `${LATEX_JOB}.pdf`);
 	await import("node:fs/promises").then(fs => fs.copyFile(generatedPdf, outputPath));
 }
 
@@ -2953,11 +2988,14 @@ async function renderMarkdownToPdf(markdown: string, outputPath: string, resourc
 	args.push(`--lua-filter=${PANDOC_FIGURE_CROSSREF_FILTER_PATH}`, `--lua-filter=${PANDOC_DETAILS_FILTER_PATH}`, `--metadata=pi-preview-details:${DETAILS_MARKER_NONCE}`, `--lua-filter=${PANDOC_SAFE_HTML_FILTER_PATH}`);
 	if (resourcePath) args.push(`--resource-path=${resourcePath}`);
 
-	const result = await runPandocProcess(args, pandocInput, {
+	// Pandoc runs TeX in its own folder but lets it find files in pandoc's working folder.
+	const result = await withPdfWorkFolder(signal, folder => runPandocProcess(args, pandocInput, {
 		label: "pandoc PDF export",
 		signal,
 		timeoutMs: getPdfRenderTimeoutMs(),
-	});
+		cwd: folder,
+		env: confinedTexEnvironment(),
+	}));
 	if (result.code === 0) return;
 	const stderr = result.stderr.toString("utf-8").trim();
 	const stdout = result.stdout.toString("utf-8").trim();
@@ -3162,18 +3200,22 @@ async function renderMarkdownToPdfViaGeneratedLatex(markdown: string, outputPath
 	];
 	args.push(`--lua-filter=${PANDOC_FIGURE_CROSSREF_FILTER_PATH}`, `--lua-filter=${PANDOC_DETAILS_FILTER_PATH}`, `--metadata=pi-preview-details:${DETAILS_MARKER_NONCE}`, `--lua-filter=${PANDOC_SAFE_HTML_FILTER_PATH}`);
 	if (resourcePath) args.push(`--resource-path=${resourcePath}`);
+	// Pandoc copies the images into the working folder, where confined TeX can read them.
+	args.push("--extract-media=media");
 
-	const result = await runPandocProcess(args, pandocInput, {
-		label: "pandoc LaTeX generation",
-		signal,
-		timeoutMs: getPdfRenderTimeoutMs(),
+	await withPdfWorkFolder(signal, async folder => {
+		const result = await runPandocProcess(args, pandocInput, {
+			label: "pandoc LaTeX generation",
+			signal,
+			timeoutMs: getPdfRenderTimeoutMs(),
+			cwd: folder,
+		});
+		if (result.code !== 0) {
+			const stderr = result.stderr.toString("utf-8").trim();
+			throw new Error(`pandoc LaTeX generation failed with ${formatProcessExit(result.code, result.signal)}${stderr ? `: ${stderr}` : ""}`);
+		}
+		await compileLatexInFolder(folder, rewriteGeneratedDiffHighlighting(result.stdout.toString("utf-8")), outputPath, { env: confinedTexEnvironment(), signal });
 	});
-	if (result.code !== 0) {
-		const stderr = result.stderr.toString("utf-8").trim();
-		throw new Error(`pandoc LaTeX generation failed with ${formatProcessExit(result.code, result.signal)}${stderr ? `: ${stderr}` : ""}`);
-	}
-
-	await compileLatexToPdf(rewriteGeneratedDiffHighlighting(result.stdout.toString("utf-8")), outputPath, resourcePath, signal);
 }
 
 class MermaidCliMissingError extends Error {}
@@ -5463,7 +5505,7 @@ export default function (pi: ExtensionAPI) {
 				appendToHistory: response.responseKey !== activeWatch.source.lastResponseKey,
 				turnDetails: piTurnDetails(ctx, response, activeWatch.source.turnDetails === true),
 				responseKey: piResponseKey(response),
-				pdf: browserWatchPdf(response.markdown, activeWatch.resourcePath),
+				pdfSource: { text: response.markdown },
 			});
 			activeWatch.lastRenderKey = renderKey;
 			activeWatch.source.lastResponseKey = response.responseKey;
@@ -5573,7 +5615,7 @@ export default function (pi: ExtensionAPI) {
 			if (!isBrowserWatchActive(activeWatch) || activeWatch.renderGeneration !== renderGeneration || activeWatch.source.kind !== "file") return false;
 			activeWatch.server.updateDocument(rendered.html, {
 				appendToHistory: snapshot.contentHash !== activeWatch.source.lastContentHash,
-				pdf: snapshot.htmlPage ? undefined : browserWatchPdf(snapshot.markdown, activeWatch.resourcePath, snapshot.isLatex),
+				pdfSource: snapshot.htmlPage ? undefined : { text: snapshot.markdown, isLatex: snapshot.isLatex },
 			});
 			activeWatch.lastRenderKey = renderKey;
 			activeWatch.source.lastContentHash = snapshot.contentHash;
@@ -5746,7 +5788,9 @@ export default function (pi: ExtensionAPI) {
 				initialDocumentIsHistory: !!response,
 				initialTurnDetails: piTurnDetails(ctx, first?.snapshot ?? response, provisional.turnDetails === true),
 				initialResponseKey: piResponseKey(first?.snapshot ?? response),
-				initialPdf: initialResponse ? browserWatchPdf(initialResponse.markdown, resourcePath) : undefined,
+				renderPdf: browserWatchPdf(resourcePath),
+				initialPdfSource: initialResponse ? { text: initialResponse.markdown } : undefined,
+				exportName: piExportName(ctx),
 				...(provisional.live ? { live: piLiveSource(ctx) } : {}),
 				...(provisional.repl ? { repl: createReplLiveSource() } : {}),
 				sourceLabel: provisional.sourceLabel,
@@ -5758,7 +5802,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (first && response) {
 				for (const document of [...seeded.slice(1), { snapshot: response, html }]) {
-					server.updateDocument(document.html, { appendToHistory: true, turnDetails: piTurnDetails(ctx, document.snapshot, provisional.turnDetails === true), responseKey: piResponseKey(document.snapshot), pdf: browserWatchPdf(document.snapshot.markdown, resourcePath) });
+					server.updateDocument(document.html, { appendToHistory: true, turnDetails: piTurnDetails(ctx, document.snapshot, provisional.turnDetails === true), responseKey: piResponseKey(document.snapshot), pdfSource: { text: document.snapshot.markdown } });
 				}
 			}
 			provisional.server = server;
@@ -5893,7 +5937,8 @@ export default function (pi: ExtensionAPI) {
 				sourceLabel: provisional.sourceLabel,
 				preserveReadingPosition: true,
 				htmlFile: snapshot.htmlPage ? filePath : undefined,
-				initialPdf: snapshot.htmlPage ? undefined : browserWatchPdf(snapshot.markdown, resourcePath, snapshot.isLatex),
+				renderPdf: browserWatchPdf(resourcePath),
+				initialPdfSource: snapshot.htmlPage ? undefined : { text: snapshot.markdown, isLatex: snapshot.isLatex },
 				renderLocalDocument: (path, signal) => renderBrowserWatchLinkedDocument(path, getPreviewStyle(ctx.ui.theme), newWatch?.fontSizePx ?? provisional.requestedFontSizePx, signal),
 			});
 			if (!ownsBrowserWatchOperation(operation) || provisionalBrowserWatches.get(id) !== provisional) {
