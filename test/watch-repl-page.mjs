@@ -187,8 +187,10 @@ function source(overrides = {}) {
 test("REPL source: lists the shared sessions, pins one lifetime, and sends its window only when it changed", async () => {
 	const s = source();
 	const list = await s.live.list();
-	assert.equal(list.sessions.length, 12);
-	assert.deepEqual(list.sessions.at(-1), { sessionName: "pi-repl-lfortran", runtime: "lfortran", label: "LFortran", state: "absent", reason: undefined, record: "none" }, "LFortran's shared session is listed too.");
+	assert.equal(list.sessions.length, 13);
+	assert.deepEqual(list.sessions.find(x => x.runtime === "lfortran"), { sessionName: "pi-repl-lfortran", runtime: "lfortran", label: "LFortran", state: "absent", reason: undefined, record: "none" }, "LFortran's shared session is listed too.");
+	assert.deepEqual(list.sessions.at(-1), { sessionName: "pi-repl-lean", runtime: "lean", label: "Lean", state: "absent", reason: undefined, record: "none" }, "So is Lean's.");
+	assert.equal((await s.live.pinSession("pi-repl-lean")).error, "absent", "A Lean session that isn't running is known, just absent.");
 	assert.deepEqual(list.sessions.filter(x => x.state !== "absent").map(x => [x.sessionName, x.state, x.record]), [["pi-repl-python", "running", "v1"]]);
 	assert.equal((await s.live.pinSession("pi-repl-julia")).error, "absent");
 	assert.equal((await s.live.pinSession("not-a-session")).error, "unknown");
@@ -466,6 +468,12 @@ test("REPL window: the latest 50 entries, each field and the whole response boun
 	const big = replWindow(record([entry(1, { output: "y".repeat(150_000) })]));
 	assert.equal(big.entries[0].output.length, REPL_FIELD_DISPLAY_CHARS);
 	assert.equal(big.entries[0].displayOmitted.output, 150_000 - REPL_FIELD_DISPLAY_CHARS);
+	// A character in two UTF-16 halves (Lean's 𝔽, say) at the cut is dropped whole, not split.
+	const astral = replWindow(record([entry(1, { output: `${"x".repeat(REPL_FIELD_DISPLAY_CHARS - 1)}𝔽 ⊢ ℕ` })]));
+	assert.equal(astral.entries[0].output, "x".repeat(REPL_FIELD_DISPLAY_CHARS - 1));
+	assert.equal(astral.entries[0].displayOmitted.output, 6);
+	const whole = replWindow(record([entry(1, { output: `${"x".repeat(REPL_FIELD_DISPLAY_CHARS - 2)}𝔽 ⊢ ℕ` })]));
+	assert.ok(whole.entries[0].output.endsWith("𝔽"), "One that fits is kept.");
 	const heavy = replWindow(record(Array.from({ length: 50 }, (_, i) => entry(i, { output: "z".repeat(150_000), code: "c".repeat(150_000) }))));
 	assert.ok(heavy.entries.length < 50 && heavy.entries.at(-1).id === "e49", "Newest entries are kept when the byte budget runs out.");
 });

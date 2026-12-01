@@ -40,7 +40,7 @@ test("REPL calls: runtime labels come from known targets; other shapes are not R
  assert.equal(call({ code: "1", target: "ipython" }).label, "Python", "ipython selects the same session, which may run either.");
  assert.equal(call({ code: "1", target: " Julia " }).label, "Julia");
  assert.equal(call({ code: "1", target: "clj" }).language, "clojure");
- for (const [target, label, language] of [["ghci", "Haskell", "haskell"], ["haskell", "Haskell", "haskell"], ["irb", "Ruby", "ruby"], ["jshell", "Java", "java"], ["cpp", "C++", "cpp"]]) {
+ for (const [target, label, language] of [["ghci", "Haskell", "haskell"], ["haskell", "Haskell", "haskell"], ["irb", "Ruby", "ruby"], ["jshell", "Java", "java"], ["cpp", "C++", "cpp"], ["lfortran", "LFortran", "fortranfree"], ["lean", "Lean", "lean"]]) {
   assert.deepEqual([call({ code: "1", target }).label, call({ code: "1", target }).language], [label, language], target);
  }
  const unknown = call({ code: "1", target: "fortran" });
@@ -58,7 +58,7 @@ test("REPL calls: Pi Studio's are labelled from the session they name, else thei
  assert.equal(studio({ code: "1", target: " " }).label, undefined);
  assert.equal(studio({ code: "1", target: "julia" }).label, "Julia");
  assert.deepEqual([studio({ code: "ls", target: "shell" }).label, studio({ code: "ls", target: "shell" }).language], ["Shell", "bash"]);
- for (const [sessionName, label] of [["pi-repl-julia", "Julia"], ["pi-repl-python", "Python"], ["pi-studio-repl-r", "R"], ["pi-studio-repl-ruby-3f2a9c1b", "Ruby"], ["pi-studio-repl-cpp-1a2b3c4d-mh2k9x-abc123", "C++"], ["pi-studio-repl-shell", "Shell"]]) {
+ for (const [sessionName, label] of [["pi-repl-julia", "Julia"], ["pi-repl-python", "Python"], ["pi-studio-repl-r", "R"], ["pi-studio-repl-ruby-3f2a9c1b", "Ruby"], ["pi-studio-repl-cpp-1a2b3c4d-mh2k9x-abc123", "C++"], ["pi-studio-repl-shell", "Shell"], ["pi-repl-lean", "Lean"], ["pi-studio-repl-lfortran-1a2b3c4d", "LFortran"]]) {
   assert.equal(studio({ code: "1", sessionName }).label, label, sessionName);
  }
  assert.equal(studio({ code: "1", sessionName: "pi-repl-julia", target: "python" }).label, "Julia", "A named session wins over the target, as in Studio.");

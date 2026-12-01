@@ -15,6 +15,9 @@ const RUNTIMES = {
 	ghci: ["Haskell", "haskell"], haskell: ["Haskell", "haskell"], clojure: ["Clojure", "clojure"], clj: ["Clojure", "clojure"],
 	ruby: ["Ruby", "ruby"], irb: ["Ruby", "ruby"], java: ["Java", "java"], jshell: ["Java", "java"],
 	octave: ["Octave", "octave"], matlab: ["MATLAB", "matlab"], gnuplot: ["gnuplot", "gnuplot"], cpp: ["C++", "cpp"],
+	lfortran: ["LFortran", "fortranfree"],
+	// Tagged lean; Pandoc has no Lean highlighting, so it shows as plain code.
+	lean: ["Lean", "lean"],
 	shell: ["Shell", "bash"],
 };
 const REPL_SEND_TOOL = /^Tool:\s*(?:functions\.)?(?:[A-Za-z0-9_.-]*?(?:__|_))?repl_send$/;

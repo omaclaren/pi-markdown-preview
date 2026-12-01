@@ -10,6 +10,7 @@ import { readReplRecord, replEntryVersion, ReplRecordError, statReplRecord, repl
 export const REPL_SESSIONS = Object.freeze([
 	["python", "Python"], ["julia", "Julia"], ["r", "R"], ["ghci", "Haskell"], ["clojure", "Clojure"], ["ruby", "Ruby"],
 	["java", "Java"], ["octave", "Octave"], ["matlab", "MATLAB"], ["gnuplot", "gnuplot"], ["cpp", "C++"], ["lfortran", "LFortran"],
+	["lean", "Lean"],
 ].map(([runtime, label]) => Object.freeze({ runtime, label, sessionName: `pi-repl-${runtime}` })));
 
 const SESSION_BY_NAME = new Map(REPL_SESSIONS.map(session => [session.sessionName, session]));
@@ -61,8 +62,12 @@ export async function inspectReplSession(sessionName, run = runTmux) {
 	};
 }
 
-const clip = (value, limit) => typeof value === "string" && value.length > limit
-	? { text: value.slice(0, limit), omitted: value.length - limit } : { text: value ?? "", omitted: 0 };
+// Cut at a whole character: the two halves of one (𝔽, say) are kept or dropped together.
+const clip = (value, limit) => {
+	if (typeof value !== "string" || value.length <= limit) return { text: value ?? "", omitted: 0 };
+	const end = /[\uD800-\uDBFF]/.test(value[limit - 1]) ? limit - 1 : limit;
+	return { text: value.slice(0, end), omitted: value.length - end };
+};
 
 /** The latest entries for display, newest kept first when the byte budget runs out. */
 export function replWindow(record) {
