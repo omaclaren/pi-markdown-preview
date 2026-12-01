@@ -38,9 +38,11 @@ test("Export PDF: offered on a rendered preview whose host can typeset it, named
 	const preview = prepareBrowserWatchHtml(shell, { revision: 2, revisions: [1, 2], sourceLabel: "notes.md", pdfUrl: url });
 	assert.match(preview, /data-watch-control="export-pdf" type="button" data-export-name="notes\.md" data-pdf-url="\/__pi_markdown_preview_pdf__\/2\?identity=i&amp;instance=n"/);
 	assert.match(preview, /data-watch-control="export-note" role="status" hidden/);
-	const named = prepareBrowserWatchHtml(shell, { revision: 2, revisions: [1, 2], sourceLabel: "Assistant responses", exportName: "Fixing <the> build", pdfUrl: url });
-	assert.match(named, /data-watch-control="export-html" type="button" data-export-name="Fixing &lt;the&gt; build"/);
-	assert.match(named, /data-watch-control="export-pdf" type="button" data-export-name="Fixing &lt;the&gt; build"/);
+	// Names are inserted as written, "$" and all.
+	const named = prepareBrowserWatchHtml(shell, { revision: 2, revisions: [1, 2], sourceLabel: "Budget $$ $& notes", exportName: "Fixing <the> build $$ $&", pdfUrl: url });
+	assert.ok(named.includes('data-watch-control="export-html" type="button" data-export-name="Fixing &lt;the&gt; build $$ $&amp;"'));
+	assert.ok(named.includes('data-watch-control="export-pdf" type="button" data-export-name="Fixing &lt;the&gt; build $$ $&amp;"'));
+	assert.match(named, /<title>Budget \$\$ \$&amp; notes/);
 	assert.equal(offersPdf(prepareBrowserWatchHtml(shell, { revision: 2, revisions: [1, 2] })), false, "No host PDF, no button.");
 	for (const [name, navigation] of [
 		["waiting", { revision: 1, revisions: [1], isWaiting: true }],
@@ -82,7 +84,8 @@ test("Export PDF: the host typesets the revision's own source only when asked, o
 	assert.equal(response.headers.get("cache-control"), "no-store");
 	assert.equal(decodeURIComponent(response.headers.get("x-preview-warning")), MERMAID);
 	assert.equal(await response.text(), pdfBytes);
-	assert.deepEqual(host.sources, [{ text: "first warn" }]);
+	// The server keeps its own copy of each source.
+	assert.deepEqual(host.sources, [{ text: "first warn", isLatex: false }]);
 
 	const other = new URL(url);
 	other.searchParams.set("instance", "0000000000000000");
@@ -103,7 +106,7 @@ test("Export PDF: the host typesets the revision's own source only when asked, o
 	assert.equal(failed.status, 500);
 	assert.equal(await failed.text(), `The PDF could not be made: ${NO_LATEX}`);
 	assert.equal((await pdf(1)).status, 200);
-	assert.deepEqual(host.sources.slice(1), [{ text: "third revised fail" }, { text: "first warn" }]);
+	assert.deepEqual(host.sources.slice(1), [{ text: "third revised fail", isLatex: false }, { text: "first warn", isLatex: false }]);
 
 	// A watched HTML file is shown as itself: no PDF either.
 	const htmlFile = join(root, "page.html");
@@ -236,10 +239,13 @@ test("Export PDF: the menu saves the PDF named after the source and keeps the ho
 	await page.waitForFunction(() => !document.querySelector('[data-watch-control="new"]').hidden);
 	assert.equal(await page.evaluate(() => window.__stayed), true);
 	assert.equal(await note(), `The PDF could not be made: ${NO_LATEX}`);
+	// Closing the menu dismisses the note, and the page follows again.
+	await Promise.all([page.waitForNavigation(), page.keyboard.press("Escape")]);
+	assert.match(await page.$eval("#preview-root", root => root.textContent), /Newest/);
 	assert.deepEqual(errors, []);
 });
 
-test("Export PDF: Follow activity waits for an export before switching to a turn that starts", {
+test("Export PDF: Follow activity waits for an export, and its note, before switching to a turn that starts", {
 	skip: !browserPath && "set PUPPETEER_EXECUTABLE_PATH to a dedicated test browser", timeout: 60_000,
 }, async t => {
 	const root = await mkdtemp(join(tmpdir(), "preview-export-pdf-follow-"));
@@ -252,7 +258,7 @@ test("Export PDF: Follow activity waits for an export before switching to a turn
 	const live = createLiveTurnProjector();
 	server = await createBrowserWatchServer(shown("Answer"), root, {
 		live: { current: async () => live.current(), snapshot: async anchor => live.snapshot(anchor) },
-		renderPdf: host.renderPdf, initialPdfSource: { text: "slow" },
+		renderPdf: host.renderPdf, initialPdfSource: { text: "slow warn" },
 	});
 	browser = await launch(root);
 	const page = await browser.newPage();
@@ -265,6 +271,10 @@ test("Export PDF: Follow activity waits for an export before switching to a turn
 	live.push({ type: "user", uuid: "p1", message: { role: "user", content: "Next" } }, Date.now());
 	await new Promise(resolve => setTimeout(resolve, 4500));
 	assert.equal(new URL(page.url()).pathname, "/", "The export keeps the page.");
-	await Promise.all([page.waitForNavigation({ timeout: 15_000 }), Promise.resolve(slow.open())]);
+	slow.open();
+	await page.waitForFunction(() => document.querySelector('[data-watch-control="export-pdf"]').textContent === "Exported");
+	await new Promise(resolve => setTimeout(resolve, 3000));
+	assert.equal(new URL(page.url()).pathname, "/", "So does its note, until read.");
+	await Promise.all([page.waitForNavigation({ timeout: 15_000 }), page.click('[data-watch-control="toggle"]')]);
 	assert.match(page.url(), /\/__pi_markdown_preview_live__\/p1\?/);
 });

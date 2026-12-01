@@ -109,7 +109,7 @@ To keep a response, choose **Export HTML** in the counter menu. It downloads one
 
 **Export PDF**, beside it, downloads a PDF typeset from the response's or file's source with Pandoc and LaTeX, as `/preview --pdf` makes it. If a LaTeX engine or Mermaid CLI is missing (see [Install](#install)), the menu says so, and the page stays on that response while the note is shown. Downloads are named after the Pi session (its name, or the project and session ID) or the file.
 
-Raw LaTeX in Markdown, including maths, can't read local text files into a PDF, here or with `/preview --pdf`. With TeX Live, TeX runs in an empty folder, can open only the images Pandoc copies in and its own packages, and runs no commands. An image or PDF that raw LaTeX names by its full path can still be included. A LaTeX file is compiled as part of its project, so its `\input` and figures resolve.
+Raw LaTeX in Markdown, including maths, can't read local text files into a PDF, here, with `/preview --pdf` or with `preview_export`. With xelatex (the default) or pdflatex from TeX Live, TeX runs in an empty folder, runs no commands and ignores TeX settings in the environment, such as `TEXINPUTS`. It can open only its own packages and the images Pandoc copies in, which must be real PNG, JPEG, PDF or SVG files: anything else named as an image shows its description. An image or PDF that raw LaTeX names by its full path can still be included. A LaTeX file is compiled as part of its project, so its `\input`, `\include` and figures resolve. LaTeX given to `preview_export` inline is compiled like Markdown.
 
 A file watcher re-renders when the file changes, keeps your reading position, and keeps the last good preview if a render fails.
 

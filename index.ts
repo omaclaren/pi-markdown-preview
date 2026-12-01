@@ -16,7 +16,7 @@ import {
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync, type Stats, unwatchFile, watchFile } from "node:fs";
-import { copyFile, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative as relativePath, resolve as resolvePath, sep, win32 as win32Path } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -83,7 +83,8 @@ function getPiManagedMermaidCliPath(
 	);
 }
 
-const CACHE_DIR = getPreviewCacheDir();
+// Absolute: Pandoc and TeX run from working folders of their own.
+const CACHE_DIR = resolvePath(getPreviewCacheDir());
 const MERMAID_PDF_CACHE_DIR = join(CACHE_DIR, "mermaid-pdf");
 const PREVIEW_ANNOTATION_PLACEHOLDER_PREFIX = "PIMDPREVIEWANNOT";
 const ANNOTATION_HELPERS_SOURCE = readFileSync(new URL("./client/annotation-helpers.js", import.meta.url), "utf-8");
@@ -92,6 +93,7 @@ const CODE_WRAP_CONTROLS_SOURCE = readFileSync(new URL("./client/code-wrap-contr
 const PANDOC_FIGURE_CROSSREF_FILTER_PATH = fileURLToPath(new URL("./shared/pandoc-figure-crossrefs.lua", import.meta.url));
 const PANDOC_DETAILS_FILTER_PATH = fileURLToPath(new URL("./shared/pandoc-details.lua", import.meta.url));
 const PANDOC_SAFE_HTML_FILTER_PATH = fileURLToPath(new URL("./shared/pandoc-safe-html.lua", import.meta.url));
+const PANDOC_PDF_MEDIA_FILTER_PATH = fileURLToPath(new URL("./shared/pandoc-pdf-media.lua", import.meta.url));
 const RENDER_VERSION = "v39";
 const MERMAID_BROWSER_VERSION = "11.16.0";
 const PDFJS_BROWSER_VERSION = "6.3.289";
@@ -1099,7 +1101,8 @@ const piResponseKey = (response: AssistantResponseSnapshot | undefined) => respo
 /** The watch page's Export PDF: a revision's source, typeset as /preview --pdf does, when asked. */
 const browserWatchPdf = (resourcePath: string) => async (source: { text: string; isLatex?: boolean }, signal: AbortSignal) => {
 	const warnings: string[] = [];
-	const path = await renderPreviewPdfToFile(source.text, undefined, resourcePath, source.isLatex === true, (message) => warnings.push(message), signal);
+	// LaTeX here is only ever a watched file, compiled with its folder.
+	const path = await renderPreviewPdfToFile(source.text, undefined, resourcePath, source.isLatex === true, (message) => warnings.push(message), signal, { latexProject: true });
 	return { path, warnings };
 };
 
@@ -2854,27 +2857,33 @@ const PDF_PREAMBLE_PATH = join(CACHE_DIR, "_pdf_preamble.tex");
 
 async function ensurePdfPreamble(): Promise<string> {
 	await mkdir(CACHE_DIR, { recursive: true });
-	await writeFile(PDF_PREAMBLE_PATH, PDF_PREAMBLE, "utf-8");
+	// Written whole and moved into place: another export may be reading it.
+	const staging = `${PDF_PREAMBLE_PATH}.${process.pid}.${randomBytes(6).toString("hex")}`;
+	await writeFile(staging, PDF_PREAMBLE, "utf-8");
+	await rename(staging, PDF_PREAMBLE_PATH).catch(async (error) => { await unlink(staging).catch(() => {}); throw error; });
 	return PDF_PREAMBLE_PATH;
 }
 
 /**
- * Markdown, a response's or a file's, is typeset with TeX confined to what pandoc hands it.
- * Raw TeX and maths in the source reach TeX, so otherwise a response could read a local
- * file into its PDF. TeX runs in an empty working folder (pandoc copies the images it uses
- * in), may read only relative names there and TeX's own files, writes only there and runs
- * no commands. These are TeX Live's settings (kpathsea); other engines keep their own.
- * The PDF driver (xdvipdfmx) still opens an image or PDF that raw TeX names by full path;
- * only an operating-system sandbox would stop that.
- * A LaTeX file is compiled as the project it belongs to, without these limits.
+ * Markdown (a response's or a file's) and LaTeX not from a project file are typeset with
+ * TeX confined to what Pandoc hands it. Raw TeX and maths in the source reach TeX, so
+ * otherwise a response could read a local file into its PDF. TeX runs in an empty working
+ * folder, into which Pandoc copies only real images (shared/pandoc-pdf-media.lua); it may
+ * read only relative names there and TeX's own files, writes only there and runs no
+ * commands; and it gets none of the environment's TeX settings (search paths, output
+ * folder, configuration). These are TeX Live's kpathsea settings, honoured by xelatex and
+ * pdflatex; other engines keep their own. The PDF driver (xdvipdfmx) still opens an image
+ * or PDF that raw TeX names by full path; only an operating-system sandbox would stop that.
+ * A LaTeX project file is compiled with its folder, without these limits.
  */
 const CONFINED_TEX_SETTINGS = { openin_any: "p", openout_any: "p", shell_escape: "f" };
-const confinedTexEnvironment = (): NodeJS.ProcessEnv => {
-	const environment: NodeJS.ProcessEnv = { ...process.env, ...CONFINED_TEX_SETTINGS };
-	// A search path set for the user's own documents would let TeX find files by relative name.
-	delete environment.TEXINPUTS;
-	return environment;
-};
+// What Pandoc and TeX need from the environment to run (including Pandoc's fetching of remote
+// images through a proxy or with custom certificates), and nothing that configures TeX.
+const CONFINED_ENVIRONMENT_NAMES = /^(?:PATH|PATHEXT|HOME|USER|USERNAME|LOGNAME|USERPROFILE|LANG|LANGUAGE|LC_[A-Z]+|LOCALE_ARCHIVE|TZ|TMPDIR|TEMP|TMP|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|COMMONPROGRAMFILES|XDG_[A-Z_]+|FONTCONFIG_[A-Z_]+|SOURCE_DATE_EPOCH|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_(?:FILE|DIR))$/i;
+const confinedTexEnvironment = (): NodeJS.ProcessEnv => ({
+	...Object.fromEntries(Object.entries(process.env).filter(([name]) => CONFINED_ENVIRONMENT_NAMES.test(name))),
+	...CONFINED_TEX_SETTINGS,
+});
 
 /** Runs `work` in a new folder in the cache, removed afterwards (links in it are removed, not followed). */
 async function withPdfWorkFolder<T>(signal: AbortSignal | undefined, work: (folder: string) => Promise<T>): Promise<T> {
@@ -2888,14 +2897,42 @@ async function withPdfWorkFolder<T>(signal: AbortSignal | undefined, work: (fold
 	}
 }
 
-/** A LaTeX file, compiled beside links to its folder's entries so its \input and figures resolve. */
+/**
+ * LaTeX: a project file is compiled beside links to its folder's entries, so its \input and
+ * figures resolve; other LaTeX (an agent's, say) is compiled confined, on its own.
+ */
 async function compileLatexToPdf(
 	latexSource: string,
 	outputPath: string,
-	resourcePath?: string,
-	signal?: AbortSignal,
+	resourcePath: string | undefined,
+	signal: AbortSignal | undefined,
+	project: boolean,
 ): Promise<void> {
-	await withPdfWorkFolder(signal, folder => compileLatexInFolder(folder, latexSource, outputPath, { resourcePath, signal }));
+	await withPdfWorkFolder(signal, folder => compileLatexInFolder(folder, latexSource, outputPath, project
+		? { resourcePath, signal }
+		: { env: confinedTexEnvironment(), signal }));
+}
+
+/**
+ * \include{chapters/x} writes chapters/x.aux beside TeX's other outputs: the output folder
+ * gets the project's folders, empty (a bounded number, not hidden ones or dependencies).
+ */
+async function mirrorProjectFolders(from: string, to: string, signal?: AbortSignal): Promise<void> {
+	let budget = 500;
+	const walk = async (relative: string, depth: number): Promise<void> => {
+		if (depth > 6) return;
+		let entries;
+		try { entries = await readdir(join(from, relative), { withFileTypes: true }); } catch { return; }
+		for (const entry of entries) {
+			if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "node_modules") continue;
+			if (--budget < 0) return;
+			throwIfPreviewCancelled(signal);
+			const folder = join(relative, entry.name);
+			await mkdir(join(to, folder), { recursive: true });
+			await walk(folder, depth + 1);
+		}
+	};
+	await walk("", 1);
 }
 
 // TeX's own files go to a folder of their own under names no project uses, so a project
@@ -2915,6 +2952,7 @@ async function compileLatexInFolder(
 
 	// Symlink resource directory contents so \includegraphics can find figures.
 	if (resourcePath) {
+		await mirrorProjectFolders(resourcePath, join(folder, LATEX_OUTPUT_FOLDER), signal);
 		const { readdirSync } = await import("node:fs");
 		try {
 			for (const entry of readdirSync(resourcePath)) {
@@ -2985,7 +3023,7 @@ async function renderMarkdownToPdf(markdown: string, outputPath: string, resourc
 		"-V", "linkcolor=blue",
 		"--include-in-header", preamblePath,
 	];
-	args.push(`--lua-filter=${PANDOC_FIGURE_CROSSREF_FILTER_PATH}`, `--lua-filter=${PANDOC_DETAILS_FILTER_PATH}`, `--metadata=pi-preview-details:${DETAILS_MARKER_NONCE}`, `--lua-filter=${PANDOC_SAFE_HTML_FILTER_PATH}`);
+	args.push(`--lua-filter=${PANDOC_FIGURE_CROSSREF_FILTER_PATH}`, `--lua-filter=${PANDOC_DETAILS_FILTER_PATH}`, `--metadata=pi-preview-details:${DETAILS_MARKER_NONCE}`, `--lua-filter=${PANDOC_PDF_MEDIA_FILTER_PATH}`, `--lua-filter=${PANDOC_SAFE_HTML_FILTER_PATH}`);
 	if (resourcePath) args.push(`--resource-path=${resourcePath}`);
 
 	// Pandoc runs TeX in its own folder but lets it find files in pandoc's working folder.
@@ -3198,7 +3236,7 @@ async function renderMarkdownToPdfViaGeneratedLatex(markdown: string, outputPath
 		"-V", "linkcolor=blue",
 		"--include-in-header", preamblePath,
 	];
-	args.push(`--lua-filter=${PANDOC_FIGURE_CROSSREF_FILTER_PATH}`, `--lua-filter=${PANDOC_DETAILS_FILTER_PATH}`, `--metadata=pi-preview-details:${DETAILS_MARKER_NONCE}`, `--lua-filter=${PANDOC_SAFE_HTML_FILTER_PATH}`);
+	args.push(`--lua-filter=${PANDOC_FIGURE_CROSSREF_FILTER_PATH}`, `--lua-filter=${PANDOC_DETAILS_FILTER_PATH}`, `--metadata=pi-preview-details:${DETAILS_MARKER_NONCE}`, `--lua-filter=${PANDOC_PDF_MEDIA_FILTER_PATH}`, `--lua-filter=${PANDOC_SAFE_HTML_FILTER_PATH}`);
 	if (resourcePath) args.push(`--resource-path=${resourcePath}`);
 	// Pandoc copies the images into the working folder, where confined TeX can read them.
 	args.push("--extract-media=media");
@@ -3436,7 +3474,13 @@ async function renderPreviewPdfToFile(
 	isLatex?: boolean,
 	onWarning?: (message: string) => void,
 	signal?: AbortSignal,
+	// LaTeX from a project file, compiled with its folder; any other LaTeX is confined.
+	{ latexProject = false }: { latexProject?: boolean } = {},
 ): Promise<string> {
+	// Pandoc and TeX run from working folders of their own: the caller's paths, made absolute,
+	// and the caller's folder as Markdown's default place for images, as before.
+	outputPath = outputPath === undefined ? undefined : resolvePath(outputPath);
+	resourcePath = resourcePath === undefined ? (isLatex ? undefined : process.cwd()) : resolvePath(resourcePath);
 	const markdownWithoutHtmlComments = isLatex ? markdown : stripMarkdownHtmlCommentsPreservingYamlFrontMatter(markdown);
 	const normalizedMarkdown = isLatex
 		? markdownWithoutHtmlComments
@@ -3466,7 +3510,7 @@ async function renderPreviewPdfToFile(
 	await mkdir(dirname(pdfPath), { recursive: true });
 	try {
 		if (isLatex) {
-			await compileLatexToPdf(markdownForPdf, stagingPath, resourcePath, signal);
+			await compileLatexToPdf(markdownForPdf, stagingPath, resourcePath, signal, latexProject);
 		} else if (hasMarkdownDiffFence(markdownForPdf)) {
 			await renderMarkdownToPdfViaGeneratedLatex(markdownForPdf, stagingPath, resourcePath, signal);
 		} else {
@@ -3488,7 +3532,8 @@ async function exportPdf(ctx: ExtensionCommandContext, markdownOverride?: string
 		return;
 	}
 
-	const pdfPath = await renderPreviewPdfToFile(markdown, undefined, resourcePath, isLatex, (message) => ctx.ui.notify(message, "warning"));
+	// LaTeX here is only ever a file the user named, compiled with its folder.
+	const pdfPath = await renderPreviewPdfToFile(markdown, undefined, resourcePath, isLatex, (message) => ctx.ui.notify(message, "warning"), undefined, { latexProject: true });
 	await openFileInDefaultBrowser(pdfPath);
 }
 
@@ -6218,7 +6263,8 @@ export default function (pi: ExtensionAPI) {
 					const pdfPath = await renderPreviewPdfToFile(input.markdown, outputPath, input.resourcePath, input.isLatex, (message) => {
 						warnings.push(message);
 						onUpdate?.({ content: [{ type: "text", text: message }], details: undefined });
-					}, signal);
+						// Only LaTeX read from a file is compiled with its folder; LaTeX given inline is confined.
+					}, signal, { latexProject: input.source === "file" });
 					paths = [pdfPath];
 				} else if (format === "html") {
 					const htmlPath = await renderPreviewHtmlToFile(input.markdown, style, input.resourcePath, input.isLatex, params.fontSizePx, outputPath, signal);

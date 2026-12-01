@@ -24,16 +24,18 @@ assert.ok(realPandocPath, "Pandoc is required for multi-watch integration checks
 await mkdir(bin);
 await writeFile(fakeCmuxPath, '#!/bin/sh\nprintf "%s\\n" "$3" >> "$PMP_OPEN_LOG"\n');
 // PDF runs are recorded: the source typeset, TeX's read setting and pandoc's working folder.
+// Paths are written into the script: confined PDF runs get only the environment they need.
 const pdfRuns = join(root, "pdf-runs");
 await mkdir(pdfRuns);
+const quoted = value => `'${value.replaceAll("'", "'\\''")}'`;
 await writeFile(fakePandocPath, [
 	"#!/bin/sh",
-	'[ -f "$PMP_PANDOC_DELAY_FILE" ] && sleep 0.6',
+	`[ -f ${quoted(pandocDelayFile)} ] && sleep 0.6`,
 	'case " $* " in *" --pdf-engine="*)',
-	'  f="$PMP_PDF_RUNS/$$.md"; cat > "$f"; printf "%s %s\\n" "${openin_any:-unset}" "$(pwd)" > "$f.env"',
-	'  exec "$PMP_REAL_PANDOC" "$@" < "$f";;',
+	`  f=${quoted(pdfRuns)}/$$.md; cat > "$f"; printf "%s %s %s\\n" "\${openin_any:-unset}" "$(pwd)" "\${PMP_OPEN_LOG:+leaked}" > "$f.env"`,
+	`  exec ${quoted(realPandocPath)} "$@" < "$f";;`,
 	"esac",
-	'exec "$PMP_REAL_PANDOC" "$@"',
+	`exec ${quoted(realPandocPath)} "$@"`,
 	"",
 ].join("\n"));
 await chmod(fakeCmuxPath, 0o755);
@@ -202,8 +204,9 @@ try {
 		}
 		const runs = (await readdir(pdfRuns)).filter(name => name.endsWith(".md") && !before.has(name));
 		assert.equal(runs.length, 1, "One pandoc run per export.");
-		const [setting, cwd] = (await readFile(join(pdfRuns, `${runs[0]}.env`), "utf8")).trim().split(" ");
+		const [setting, cwd, leaked] = (await readFile(join(pdfRuns, `${runs[0]}.env`), "utf8")).trim().split(" ");
 		assert.equal(setting, "p", "TeX may read only its own folder's files.");
+		assert.equal(leaked, undefined, "Only the environment Pandoc and TeX need reaches them.");
 		assert.notEqual(cwd, root, "Pandoc runs TeX away from the project.");
 		return await readFile(join(pdfRuns, runs[0]), "utf8");
 	};

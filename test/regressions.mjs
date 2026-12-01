@@ -300,7 +300,7 @@ assert.ok(
 );
 assert.ok(
 	src.includes("renderPreviewPdfToFile(input.markdown, outputPath")
-		&& src.includes("}, signal);")
+		&& src.includes('}, signal, { latexProject: input.source === "file" });')
 		&& src.includes("renderPreviewHtmlToFile(input.markdown, style, input.resourcePath, input.isLatex, params.fontSizePx, outputPath, signal)")
 		&& src.includes("await publishArtifactFiles([{ content: withStaticScriptPolicy(rendered.html), filePath: htmlPath }], signal);")
 		&& src.includes("await publishArtifactFiles(paths.map((filePath, index) => ({")

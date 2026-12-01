@@ -347,8 +347,8 @@ export function prepareBrowserWatchHtml(html, navigation, scriptNonce) {
 	if (sourceLabel) {
 		const escapedTitle = escapeBrowserWatchHtmlText(`${sourceLabel} — ${repl ? "REPL" : live ? "Working · live" : working ? "Working" : navigation.titleSuffix || "Markdown Preview"}`);
 		watchedHtml = /<title\b[^>]*>[\s\S]*?<\/title>/i.test(watchedHtml)
-			? watchedHtml.replace(/<title\b[^>]*>[\s\S]*?<\/title>/i, `<title>${escapedTitle}</title>`)
-			: watchedHtml.replace(/<\/head>/i, `<title>${escapedTitle}</title>\n</head>`);
+			? watchedHtml.replace(/<title\b[^>]*>[\s\S]*?<\/title>/i, () => `<title>${escapedTitle}</title>`)
+			: watchedHtml.replace(/<\/head>/i, () => `<title>${escapedTitle}</title>\n</head>`);
 	}
 	const currentIndex = Math.max(0, revisions.indexOf(revision));
 	const previousRevision = revisions[currentIndex - 1];
@@ -535,7 +535,10 @@ export function prepareBrowserWatchHtml(html, navigation, scriptNonce) {
     controlsToggle.setAttribute('aria-expanded', 'true');
     controlsToggle.title = 'Hide preview controls';
   };
+  // Set once the export controls exist: closing the menu dismisses an export's note.
+  let onControlsClosed = () => {};
   const closeControls = () => {
+    if (controlsPanel && !controlsPanel.hidden) onControlsClosed();
     if (controlsPanel) controlsPanel.hidden = true;
     controlsToggle?.setAttribute('aria-expanded', 'false');
     if (controlsToggle) controlsToggle.title = 'Show preview controls';
@@ -712,7 +715,15 @@ export function prepareBrowserWatchHtml(html, navigation, scriptNonce) {
     exportNote.hidden = !text;
   };
   // While a note is shown, the page stays so it can be read: a newer response shows as New.
+  // Closing the menu dismisses it, and the page follows again, as does Follow activity.
   const holdingForNote = () => Boolean(exportNote && !exportNote.hidden);
+  onControlsClosed = () => {
+    if (!holdingForNote()) return;
+    showExportNote(exportNoteOwner);
+    const latest = revisions[revisions.length - 1];
+    if (followingLatest && !exporting && !navigating && latest !== undefined && latest !== revision) navigateTo(latestUrl(), !revisions.includes(revision));
+    else document.dispatchEvent(new Event('pi-markdown-preview-exports-done'));
+  };
   let exporting = 0;
   const exportFeedbackTimers = new Map();
   // While an export copies the page or waits for its PDF, following a newer response would
@@ -1040,7 +1051,8 @@ export function prepareBrowserWatchHtml(html, navigation, scriptNonce) {
 	const readingPositionScript = `<script>${READING_POSITION_SOURCE}</script>\n${working ? `<script>${WORKING_STATE_SOURCE}</script>\n<script>${WORKING_IMAGES_SOURCE}</script>\n` : ""}${live ? `<script>${LIVE_VIEW_SOURCE}</script>\n` : ""}${repl ? `<script>${REPL_VIEW_SOURCE}</script>\n` : ""}${exportable ? `<script>${PREVIEW_EXPORT_SOURCE}</script>\n` : ""}${navigation.liveUrl ? `<script>${FOLLOW_ACTIVITY_SOURCE}</script>\n` : ""}`;
 	const watchUi = `${readingPositionScript}${watchNavigation}\n${watchScript}`;
 	const completeHtml = /<\/body>/i.test(watchedHtml)
-		? watchedHtml.replace(/<\/body>/i, `${watchUi}\n</body>`)
+		// A function, so a "$" in a label is inserted as written.
+		? watchedHtml.replace(/<\/body>/i, () => `${watchUi}\n</body>`)
 		: `${watchedHtml}\n${watchUi}`;
 	return scriptNonce
 		? completeHtml.replace(/<script(?=[\s>])/gi, `<script nonce="${scriptNonce}"`)
@@ -1204,10 +1216,13 @@ export async function createBrowserWatchServer(initialHtml, resourceRoot, option
 		};
 	};
 	// A revision's PDF source is kept with it, and counted with it against the history's byte limit.
+	// A copy: what is kept is what was counted.
 	const withPdfSource = (document, pdfSource) => options.renderPdf && pdfSource && !document.htmlFile
-		? { ...document, pdfSource, byteSize: document.byteSize + Buffer.byteLength(pdfSource.text, "utf8") }
+		? { ...document, pdfSource: { text: String(pdfSource.text), isLatex: pdfSource.isLatex === true }, byteSize: document.byteSize + Buffer.byteLength(String(pdfSource.text), "utf8") }
 		: document;
 	let documents = [{ ...withPdfSource(buildDocument(1, initialHtml, lexicalResourceRoot, options.htmlFile), options.initialPdfSource), turnDetails: options.initialTurnDetails, responseKey: options.initialResponseKey }];
+	// The first revision's values belong to it alone: the history lets them go with it.
+	options = { ...options, initialPdfSource: undefined, initialTurnDetails: undefined };
 	/** Per-document lazy reads: bounded concurrency, no persisted trace cache. */
 	const pendingTurns = new Map();
 	/** Per-document PDFs being made, likewise; a second request for one waits for the first. */
