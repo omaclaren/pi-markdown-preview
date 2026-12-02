@@ -223,7 +223,7 @@ export function rewriteBrowserWatchLocalMediaSources(html, resourceRoot, routeFo
 
 // Text formats accepted by the host renderer; HTML uses the isolated page shell.
 const DOCUMENT_EXTENSIONS = new Set(("md markdown mdx rmd qmd tex latex txt text log csv tsv json jsonc jsonl yaml yml toml ini xml "
-	+ "ts tsx mts cts js jsx mjs cjs py r jl rb rs go java kt swift c h cpp cxx cc hpp cs sh bash zsh fish ps1 sql html htm css scss sass less lua pl hs clj ex exs erl diff patch").split(" "));
+	+ "ts tsx mts cts js jsx mjs cjs py r jl rb rs go java kt swift c h cpp cxx cc hpp cs sh bash zsh fish ps1 sql html htm css scss sass less lua pl hs clj ex exs erl lean diff patch").split(" "));
 const DOCUMENT_BASENAMES = new Set(["readme", "license", "licence", "makefile", "dockerfile"]);
 
 /** @param {string} path */

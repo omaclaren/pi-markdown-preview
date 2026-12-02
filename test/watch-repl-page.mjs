@@ -756,6 +756,11 @@ test("REPL highlighting: code goes to Pandoc as data, highlighted once and cache
 	assert.equal(runs, before, "A block already highlighted needs no Pandoc run.");
 	assert.equal((await highlight([{ key: "z", code: "1" }], "fortran")).size, 0, "An unknown runtime stays plain.");
 	assert.match((await highlight([{ key: "f", code: "print *, 'hi'" }], "lfortran")).get("f"), /<pre class="sourceCode fortranfree">/, "LFortran's code is free-form Fortran.");
+	// Lean, with the preview's own grammar: keywords, #commands, sorry, nested comments, strings, Unicode operators.
+	const lean = (await highlight([{ key: "l", code: "/- a /- nested -/ note -/\n#check Nat.add_comm\ntheorem t (h' : 0 ≤ x) : x ≠ 1 := by\n  sorry -- later\ndef s := \"a\\tb\"" }], "lean")).get("l");
+	assert.match(lean, /<pre class="sourceCode lean">/);
+	for (const [token, why] of [['<span class="co">/- a /- nested -/ note -/</span>', "a nested block comment"], ['<span class="kw">#check</span>', "a command"], ['<span class="kw">theorem</span>', "a keyword"], ['<span class="op">≤</span>', "a Unicode operator"], ['<span class="op">:=</span>', ":="], ['<span class="al">sorry</span>', "sorry"], ['<span class="co">-- later</span>', "a line comment"], ['<span class="sc">\\t</span>', "an escape"]]) assert.ok(lean.includes(token), why);
+	assert.ok(lean.includes(" Nat.add_comm") && lean.includes("(h&#39; :"), "Names, primed or dotted, stay plain.");
 	const failing = createReplHighlighter({ run: async () => { throw new Error("no pandoc"); } });
 	assert.equal((await failing([{ key: "a", code: "1" }], "python")).size, 0, "Without Pandoc, code stays plain.");
 });

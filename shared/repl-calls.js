@@ -16,7 +16,7 @@ const RUNTIMES = {
 	ruby: ["Ruby", "ruby"], irb: ["Ruby", "ruby"], java: ["Java", "java"], jshell: ["Java", "java"],
 	octave: ["Octave", "octave"], matlab: ["MATLAB", "matlab"], gnuplot: ["gnuplot", "gnuplot"], cpp: ["C++", "cpp"],
 	lfortran: ["LFortran", "fortranfree"],
-	// Tagged lean; Pandoc has no Lean highlighting, so it shows as plain code.
+	// Highlighted with the preview's own grammar (shared/lean.xml), which Pandoc lacks.
 	lean: ["Lean", "lean"],
 	shell: ["Shell", "bash"],
 };

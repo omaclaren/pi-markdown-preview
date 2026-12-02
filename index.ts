@@ -94,7 +94,25 @@ const PANDOC_FIGURE_CROSSREF_FILTER_PATH = fileURLToPath(new URL("./shared/pando
 const PANDOC_DETAILS_FILTER_PATH = fileURLToPath(new URL("./shared/pandoc-details.lua", import.meta.url));
 const PANDOC_SAFE_HTML_FILTER_PATH = fileURLToPath(new URL("./shared/pandoc-safe-html.lua", import.meta.url));
 const PANDOC_PDF_MEDIA_FILTER_PATH = fileURLToPath(new URL("./shared/pandoc-pdf-media.lua", import.meta.url));
-const RENDER_VERSION = "v39";
+// Pandoc has no Lean grammar: Lean code blocks are highlighted with the preview's own. Only a
+// document with one loads it, so every other document renders exactly as before.
+const LEAN_SYNTAX_PATH = fileURLToPath(new URL("./shared/lean.xml", import.meta.url));
+// A fence line, in a quote or list or not: its fence and info string. Linear in the line's length.
+const FENCE_LINE = /^[\s>]*(?:(?:[-*+]|\d{1,9}[.)])\s+)?(?:`{3,}|~{3,})(.*)$/;
+/** Whether a code block is Lean: `lean` or `lean4` as the info string's first word, or as a class. Read line by line, in linear time, as the input is untrusted. */
+function hasLeanCodeBlock(markdown: string): boolean {
+	for (const line of markdown.split("\n")) {
+		const info = FENCE_LINE.exec(line)?.[1].trim();
+		if (!info) continue;
+		const close = info.indexOf("}");
+		const words = info.startsWith("{") ? info.slice(1, close < 0 ? undefined : close).split(/\s+/) : [info.split(/[\s{]/, 1)[0]!];
+		if (words.some(word => /^\.?lean4?$/i.test(word))) return true;
+	}
+	return false;
+}
+// A grammar that isn't there (a damaged install) is skipped: Pandoc would fail the whole render.
+const leanSyntaxArgs = (markdown: string): string[] => hasLeanCodeBlock(markdown) && existsSync(LEAN_SYNTAX_PATH) ? [`--syntax-definition=${LEAN_SYNTAX_PATH}`] : [];
+const RENDER_VERSION = "v40";
 const MERMAID_BROWSER_VERSION = "11.16.0";
 const PDFJS_BROWSER_VERSION = "6.3.289";
 const PDFJS_BROWSER_BASE_URL = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_BROWSER_VERSION}/`;
@@ -1680,6 +1698,7 @@ const EXT_TO_LANG: Record<string, string> = {
 	diff: "diff", patch: "diff",
 	f90: "fortran", f95: "fortran", f03: "fortran", f: "fortran", for: "fortran",
 	m: "matlab",
+	lean: "lean",
 };
 
 function detectLanguageFromPath(filePath: string): string | undefined {
@@ -2767,6 +2786,7 @@ async function renderMarkdownToHtmlWithPandoc(
 	const pandocInput = isLatex ? markdown : normalizeMarkdownFencedBlocks(markdown);
 	const inputFormat = isLatex ? "latex" : "markdown+lists_without_preceding_blankline-blank_before_blockquote-blank_before_header+tex_math_dollars+autolink_bare_uris-raw_html-raw_attribute";
 	const args = ["-f", inputFormat, "-t", "html5", "--mathml", "--wrap=none"];
+	if (!isLatex) args.push(...leanSyntaxArgs(pandocInput));
 	if (!isLatex) args.push(`--lua-filter=${PANDOC_FIGURE_CROSSREF_FILTER_PATH}`, `--lua-filter=${PANDOC_DETAILS_FILTER_PATH}`, `--metadata=pi-preview-details:${DETAILS_MARKER_NONCE}`);
 	// Last, for every input (LaTeX too): no event-handler attributes or script URLs.
 	args.push(`--lua-filter=${PANDOC_SAFE_HTML_FILTER_PATH}`);
@@ -3038,6 +3058,7 @@ async function renderMarkdownToPdf(markdown: string, outputPath: string, resourc
 		"-V", "urlcolor=blue",
 		"-V", "linkcolor=blue",
 		"--include-in-header", preamblePath,
+		...leanSyntaxArgs(pandocInput),
 	];
 	args.push(`--lua-filter=${PANDOC_FIGURE_CROSSREF_FILTER_PATH}`, `--lua-filter=${PANDOC_DETAILS_FILTER_PATH}`, `--metadata=pi-preview-details:${DETAILS_MARKER_NONCE}`, `--lua-filter=${PANDOC_PDF_MEDIA_FILTER_PATH}`, `--lua-filter=${PANDOC_SAFE_HTML_FILTER_PATH}`);
 	if (resourcePath) args.push(`--resource-path=${resourcePath}`);
@@ -3251,6 +3272,7 @@ async function renderMarkdownToPdfViaGeneratedLatex(markdown: string, outputPath
 		"-V", "urlcolor=blue",
 		"-V", "linkcolor=blue",
 		"--include-in-header", preamblePath,
+		...leanSyntaxArgs(pandocInput),
 	];
 	args.push(`--lua-filter=${PANDOC_FIGURE_CROSSREF_FILTER_PATH}`, `--lua-filter=${PANDOC_DETAILS_FILTER_PATH}`, `--metadata=pi-preview-details:${DETAILS_MARKER_NONCE}`, `--lua-filter=${PANDOC_PDF_MEDIA_FILTER_PATH}`, `--lua-filter=${PANDOC_SAFE_HTML_FILTER_PATH}`);
 	if (resourcePath) args.push(`--resource-path=${resourcePath}`);

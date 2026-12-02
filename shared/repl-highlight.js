@@ -4,9 +4,13 @@
 // that can't be highlighted is shown as plain code.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+// Pandoc has no Lean grammar: Lean code is highlighted with the preview's own (shared/lean.xml).
+export const LEAN_SYNTAX_PATH = fileURLToPath(new URL("./lean.xml", import.meta.url));
 
 // pi-repl runtimes to Pandoc's (skylighting's) language names.
-const LANGUAGES = { python: "python", ipython: "python", julia: "julia", r: "r", ghci: "haskell", clojure: "clojure", ruby: "ruby", java: "java", octave: "octave", matlab: "matlab", gnuplot: "gnuplot", cpp: "cpp", lfortran: "fortranfree" };
+const LANGUAGES = { python: "python", ipython: "python", julia: "julia", r: "r", ghci: "haskell", clojure: "clojure", ruby: "ruby", java: "java", octave: "octave", matlab: "matlab", gnuplot: "gnuplot", cpp: "cpp", lfortran: "fortranfree", lean: "lean" };
 const CACHE_ENTRIES = 400, CACHE_CHARS = 8_000_000, QUEUE_RUNS = 4, QUEUE_CHARS = 2_000_000, WAITING = 32, TIMEOUT_MS = 5_000;
 
 // Killed at TIMEOUT_MS: SIGKILL, since a process can ignore the default SIGTERM and hold the queue.
@@ -55,7 +59,7 @@ export function createReplHighlighter({ run = runPandoc } = {}) {
 			if (!job.waiters.size) return;
 			// Each block sits in a Div with a known ID; Pandoc escapes code text, so the markers can't occur in it.
 			const blocks = items.map((item, i) => ({ t: "Div", c: [[`h${i}`, [], []], [{ t: "CodeBlock", c: [[`repl-${item.hash}`, [language], []], item.code] }]] }));
-			const html = await run(["-f", "json", "-t", "html5", "--wrap=none"], JSON.stringify({ "pandoc-api-version": version, meta: {}, blocks }));
+			const html = await run(["-f", "json", "-t", "html5", "--wrap=none", ...(language === "lean" ? [`--syntax-definition=${LEAN_SYNTAX_PATH}`] : [])], JSON.stringify({ "pandoc-api-version": version, meta: {}, blocks }));
 			items.forEach((item, i) => {
 				const marker = `<div id="h${i}">`;
 				const start = html.indexOf(marker);

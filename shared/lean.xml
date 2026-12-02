@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE language>
+<!--
+  Lean 4, for Pandoc's highlighter (skylighting), which has no Lean grammar of its own: the
+  preview passes this file with syntax-definition only when there is Lean code to highlight.
+  Keywords, #commands, sorry, comments (line and nested block), strings, characters, numbers
+  and operators; everything else is plain. Written for pi-markdown-preview; MIT licence.
+-->
+<language name="Lean" section="Sources" version="1" kateversion="5.0" extensions="*.lean;*.lean4" mimetype="text/x-lean" casesensitive="1" author="pi-markdown-preview" license="MIT">
+  <highlighting>
+    <list name="keywords">
+      <item>theorem</item>
+      <item>lemma</item>
+      <item>def</item>
+      <item>example</item>
+      <item>abbrev</item>
+      <item>instance</item>
+      <item>structure</item>
+      <item>class</item>
+      <item>inductive</item>
+      <item>axiom</item>
+      <item>opaque</item>
+      <item>where</item>
+      <item>extends</item>
+      <item>deriving</item>
+      <item>by</item>
+      <item>fun</item>
+      <item>have</item>
+      <item>show</item>
+      <item>from</item>
+      <item>let</item>
+      <item>in</item>
+      <item>at</item>
+      <item>using</item>
+      <item>calc</item>
+      <item>import</item>
+      <item>open</item>
+      <item>export</item>
+      <item>namespace</item>
+      <item>section</item>
+      <item>variable</item>
+      <item>universe</item>
+      <item>end</item>
+      <item>private</item>
+      <item>protected</item>
+      <item>noncomputable</item>
+      <item>partial</item>
+      <item>unsafe</item>
+      <item>mutual</item>
+      <item>set_option</item>
+      <item>attribute</item>
+      <item>macro</item>
+      <item>syntax</item>
+      <item>notation</item>
+      <item>macro_rules</item>
+      <item>elab</item>
+      <item>elab_rules</item>
+      <item>termination_by</item>
+      <item>decreasing_by</item>
+      <item>suffices</item>
+      <item>nomatch</item>
+      <item>nofun</item>
+      <item>local</item>
+      <item>scoped</item>
+      <item>rec</item>
+      <item>infix</item>
+      <item>infixl</item>
+      <item>infixr</item>
+      <item>prefix</item>
+      <item>postfix</item>
+    </list>
+    <list name="control">
+      <item>do</item>
+      <item>if</item>
+      <item>then</item>
+      <item>else</item>
+      <item>match</item>
+      <item>with</item>
+      <item>return</item>
+      <item>for</item>
+      <item>unless</item>
+      <item>try</item>
+      <item>catch</item>
+      <item>finally</item>
+      <item>while</item>
+      <item>break</item>
+      <item>continue</item>
+      <item>mut</item>
+    </list>
+    <list name="types">
+      <item>Type</item>
+      <item>Prop</item>
+      <item>Sort</item>
+    </list>
+    <list name="alerts">
+      <item>sorry</item>
+      <item>admit</item>
+    </list>
+    <contexts>
+      <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
+        <Detect2Chars attribute="Comment" context="BlockComment" char="/" char1="-" beginRegion="comment"/>
+        <Detect2Chars attribute="Comment" context="LineComment" char="-" char1="-"/>
+        <!-- Interpolated strings (s!, m!, f!): what's inside braces is code. -->
+        <RegExpr attribute="String" context="InterpolatedString" String="[smf]!&quot;"/>
+        <DetectChar attribute="String" context="String" char="&quot;"/>
+        <!-- Raw strings: no escapes; r#"…"# may hold a quote. -->
+        <RegExpr attribute="String" context="#stay" String="r#&quot;(?:[^&quot;]|&quot;(?!#))*&quot;#"/>
+        <RegExpr attribute="String" context="#stay" String="r&quot;[^&quot;]*&quot;"/>
+        <keyword attribute="Keyword" context="#stay" String="keywords"/>
+        <keyword attribute="Control Flow" context="#stay" String="control"/>
+        <keyword attribute="Data Type" context="#stay" String="types"/>
+        <keyword attribute="Alert" context="#stay" String="alerts"/>
+        <RegExpr attribute="Command" context="#stay" String="#[A-Za-z_][A-Za-z0-9_]*!?"/>
+        <!-- A «quoted» name is a name, whatever it holds. -->
+        <RegExpr attribute="Normal Text" context="#stay" String="«[^»]*»"/>
+        <!-- A whole name (ASCII or Greek, except λ, with subscripts, dots, primes, ! and ?), so a prime in it isn't read as a character. -->
+        <RegExpr attribute="Normal Text" context="#stay" String="[A-Za-z_α-κμ-ωΑ-Ωϑϕϖℓ][A-Za-z0-9_α-κμ-ωΑ-Ωϑϕϖℓ₀-₉ₐ-ₜ'.!?]*"/>
+        <RegExpr attribute="Char" context="#stay" String="'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)|[^\\'])'"/>
+        <RegExpr attribute="Float" context="#stay" String="[0-9][0-9_]*\.[0-9][0-9_]*(?:[eE][-+]?[0-9]+)?|[0-9][0-9_]*[eE][-+]?[0-9]+"/>
+        <RegExpr attribute="Number" context="#stay" String="0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*"/>
+        <Detect2Chars attribute="Operator" context="#stay" char="⁻" char1="¹"/>
+        <AnyChar attribute="Operator" context="#stay" String="→←↔⊢∀∃λ≤≥≠∧∨¬∘×∣∈∉⊆⊂⊇⊃∩∪∖·•⟨⟩▸↑↓↦↪⇒⇔⊥⊤∅≃≅≈≡⊕⊗∑∏‖"/>
+        <!-- Known compound operators, then single characters, so an operator never runs into a comment's start. -->
+        <RegExpr attribute="Operator" context="#stay" String=":=|::|=&gt;|&lt;-|-&gt;|&lt;;&gt;|&lt;\|&gt;|&lt;\$&gt;|&lt;\*&gt;|&gt;&gt;=|\|&gt;|&lt;\||&lt;=|&gt;=|==|!=|&amp;&amp;|\|\||\+\+|[-=&lt;&gt;+*/%^&amp;|!@$]"/>
+      </context>
+      <context name="LineComment" attribute="Comment" lineEndContext="#pop"/>
+      <!-- Lean's block comments nest: an inner /- needs its own -/. -->
+      <context name="BlockComment" attribute="Comment" lineEndContext="#stay">
+        <RegExpr attribute="Comment" context="#stay" String="[^/\-]+"/>
+        <Detect2Chars attribute="Comment" context="BlockComment" char="/" char1="-" beginRegion="comment"/>
+        <Detect2Chars attribute="Comment" context="#pop" char="-" char1="/" endRegion="comment"/>
+      </context>
+      <context name="String" attribute="String" lineEndContext="#stay">
+        <RegExpr attribute="String" context="#stay" String="[^\\&quot;]+"/>
+        <RegExpr attribute="Special Char" context="#stay" String="\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)"/>
+        <DetectChar attribute="String" context="#pop" char="&quot;"/>
+      </context>
+      <context name="InterpolatedString" attribute="String" lineEndContext="#stay">
+        <RegExpr attribute="String" context="#stay" String="[^\\&quot;{]+"/>
+        <RegExpr attribute="Special Char" context="#stay" String="\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)"/>
+        <DetectChar attribute="Special Char" context="Interpolation" char="{"/>
+        <DetectChar attribute="String" context="#pop" char="&quot;"/>
+      </context>
+      <!-- An interpolated expression: code, up to the brace that closes it. -->
+      <context name="Interpolation" attribute="Normal Text" lineEndContext="#stay">
+        <DetectChar attribute="Special Char" context="#pop" char="}"/>
+        <DetectChar attribute="Normal Text" context="Braces" char="{"/>
+        <IncludeRules context="Normal"/>
+      </context>
+      <context name="Braces" attribute="Normal Text" lineEndContext="#stay">
+        <DetectChar attribute="Normal Text" context="#pop" char="}"/>
+        <DetectChar attribute="Normal Text" context="Braces" char="{"/>
+        <IncludeRules context="Normal"/>
+      </context>
+    </contexts>
+    <itemDatas>
+      <itemData name="Normal Text" defStyleNum="dsNormal"/>
+      <itemData name="Keyword" defStyleNum="dsKeyword"/>
+      <itemData name="Control Flow" defStyleNum="dsControlFlow"/>
+      <itemData name="Data Type" defStyleNum="dsDataType"/>
+      <itemData name="Alert" defStyleNum="dsAlert"/>
+      <!-- #check, #eval…: keywords, as Lean's editors show them. -->
+      <itemData name="Command" defStyleNum="dsKeyword"/>
+      <itemData name="Comment" defStyleNum="dsComment"/>
+      <itemData name="String" defStyleNum="dsString"/>
+      <itemData name="Special Char" defStyleNum="dsSpecialChar"/>
+      <itemData name="Char" defStyleNum="dsChar"/>
+      <itemData name="Number" defStyleNum="dsDecVal"/>
+      <itemData name="Float" defStyleNum="dsFloat"/>
+      <itemData name="Operator" defStyleNum="dsOperator"/>
+    </itemDatas>
+  </highlighting>
+  <general>
+    <comments>
+      <comment name="singleLine" start="--"/>
+      <comment name="multiLine" start="/-" end="-/" region="comment"/>
+    </comments>
+    <keywords casesensitive="1" weakDeliminator="'!?." additionalDeliminator="⟨⟩¬∀∃λ→←↔⊢≤≥≠∧∨∘×∣∈∉⊆⊂⊇⊃∩∪∖·•▸↑↓↦↪⇒⇔"/>
+  </general>
+</language>
