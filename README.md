@@ -152,7 +152,7 @@ flowchart LR
 | `o` | Open in the browser |
 | `Esc` | Close |
 
-Code blocks start unwrapped so diagrams and aligned columns keep their layout. Lean code, which Pandoc can't highlight by itself, is highlighted with a Lean grammar included with the preview, in the browser, terminal images, PDF and on the REPL page. In the browser, **Wrap all code** (or **Wrap** in the counter menu) sets every block, and each block has its own **Wrap** and **Copy** buttons. A wrapped line continues 4 columns past its own indent, so it doesn't look like a line of its own. PDF and PNG exports always use the unwrapped layout.
+Code blocks start unwrapped so diagrams and aligned columns keep their layout. Lean code, which Pandoc can't highlight by itself, is highlighted with a Lean grammar included with the preview, in the browser, terminal images, PDF and on the REPL page. In PDFs (with xelatex), code uses JuliaMono, DejaVu Sans Mono or Menlo when one is installed and the document doesn't choose a font, so its symbols (ℝ, ≤, ⟨⟩, …) show; Latin Modern, used otherwise, lacks them. In the browser, **Wrap all code** (or **Wrap** in the counter menu) sets every block, and each block has its own **Wrap** and **Copy** buttons. A wrapped line continues 4 columns past its own indent, so it doesn't look like a line of its own. PDF and PNG exports always use the unwrapped layout.
 
 ### File export with `preview_export`
 

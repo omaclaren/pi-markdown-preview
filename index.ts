@@ -2873,6 +2873,25 @@ const PDF_PREAMBLE = `% Optional styling: keep PDF export usable on smaller TeX 
 }{}
 `;
 
+/**
+ * Code in PDFs: Latin Modern Mono lacks the symbols Lean and maths written as text use (ℝ, ≤,
+ * ⟨⟩, …), so code gets the first installed monospace font with wide coverage, unless the
+ * document chose its own. xelatex only (lualatex would rescan the system's fonts for each name
+ * it doesn't find); text, maths and other engines are left as they were.
+ */
+const PDF_MONO_FONTS = ["JuliaMono", "DejaVu Sans Mono", "Menlo"];
+const PDF_MONO_FONT_PREAMBLE = [
+	String.raw`\makeatletter`,
+	String.raw`\ifdefined\XeTeXversion\@ifpackageloaded{fontspec}{%`,
+	String.raw`  \def\pipreview@lmtt{lmtt}%`,
+	String.raw`  \ifx\ttdefault\pipreview@lmtt`,
+	...PDF_MONO_FONTS.map(font => String.raw`  \IfFontExistsTF{${font}}{\setmonofont{${font}}[Scale=MatchLowercase]}{%`),
+	`  ${"}".repeat(PDF_MONO_FONTS.length)}%`,
+	String.raw`  \fi`,
+	String.raw`}{}\fi`,
+	String.raw`\makeatother`,
+].join("\n");
+
 const PDF_PREAMBLE_PATH = join(CACHE_DIR, "_pdf_preamble.tex");
 
 async function ensurePdfPreamble(): Promise<string> {
@@ -2880,7 +2899,7 @@ async function ensurePdfPreamble(): Promise<string> {
 	// Written whole and moved into place: another export may be reading it.
 	const staging = `${PDF_PREAMBLE_PATH}.${process.pid}.${randomBytes(6).toString("hex")}`;
 	try {
-		await writeFile(staging, PDF_PREAMBLE, "utf-8");
+		await writeFile(staging, `${PDF_PREAMBLE}\n${PDF_MONO_FONT_PREAMBLE}\n`, "utf-8");
 		await rename(staging, PDF_PREAMBLE_PATH);
 	} finally {
 		await unlink(staging).catch(() => {});
@@ -2907,6 +2926,8 @@ const CONFINED_ENVIRONMENT_NAMES = /^(?:PATH|PATHEXT|HOME|USER|USERNAME|LOGNAME|
 const confinedTexEnvironment = (): NodeJS.ProcessEnv => ({
 	...Object.fromEntries(Object.entries(process.env).filter(([name]) => CONFINED_ENVIRONMENT_NAMES.test(name))),
 	...CONFINED_TEX_SETTINGS,
+	// With xelatex, a code font the preamble looks for and doesn't find is just missing, not generated.
+	...(getLatexEngineName(process.env.PANDOC_PDF_ENGINE?.trim() || "xelatex") === "xelatex" ? { MKTEXTFM: "0" } : {}),
 });
 
 /** Runs `work` in a new folder in the cache, removed afterwards (links in it are removed, not followed). */
